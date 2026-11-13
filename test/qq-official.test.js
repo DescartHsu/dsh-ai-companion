@@ -44,6 +44,36 @@ async function until(predicate) {
   }
 }
 
+test('QR login rotates and cancels attempts, then saves only confirmed credentials on the host', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'qq-scan-'));
+  t.after(() => rm(dataDir, {recursive: true, force: true}));
+  const sessions = [];
+  const config = {dataDir, ownerId: 'owner'};
+  const manager = createQQSettings(config, {}, () => ({status: () => ({connection:'connected'}), close() {}}),
+    (callbacks, options) => sessions.push({callbacks, options}));
+  t.after(() => manager.close());
+  await manager.update({action: 'scan'});
+  const first = sessions[0];
+  await first.callbacks.onQrDisplayed('https://example.test/first');
+  assert.match(manager.status().scan.image, /^data:image\/png;base64,/);
+  first.callbacks.onQrExpired();
+  assert.equal(manager.status().scan.phase, 'loading');
+  await manager.update({action: 'cancelScan'});
+  assert.ok(first.options.signal.aborted);
+  first.callbacks.onSuccess([{appId: '1', appSecret: 'stale'}]);
+  assert.equal(await managedQQ(dataDir), null);
+  await manager.update({action: 'scan'});
+  sessions[1].callbacks.onSuccess([{appId:'123', appSecret:'test-credential', userOpenid:'scanner'}]);
+  await until(() => manager.status().connection === 'connected');
+  assert.equal(manager.status().scan, null);
+  assert.ok(!JSON.stringify(manager.status()).includes('test-credential'));
+  assert.equal((await managedQQ(dataDir)).appId, '123');
+  assert.deepEqual(manager.status().allowedUsers, []);
+  assert.equal(manager.status().pairedOpenId, 'scanner');
+  await manager.update({action:'authorize', openId:'scanner'});
+  assert.deepEqual(manager.status().allowedUsers, ['scanner']);
+});
+
 test('official SDK connects, replies only to allowed C2C text and resumes after disconnection', async t => {
   const requests = [];
   const replies = [];

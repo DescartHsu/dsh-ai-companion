@@ -2,6 +2,8 @@ import { readFile, writeFile, rename, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { startOfficialQQ } from './qq-official.js';
+import { startQrConnect } from '@tencent-connect/qqbot-connector';
+import QRCode from 'qrcode';
 
 // The settings page owns this private override. Keep credentials out of the
 // example, client responses and main configuration (which users often share).
@@ -12,18 +14,68 @@ export async function managedQQ(dataDir) {
 
 export class QQInputError extends Error {}
 
-export function createQQSettings(config, engine, start = startOfficialQQ) {
+export function createQQSettings(config, engine, start = startOfficialQQ, scan = startQrConnect) {
   let qq = config.qq ?? {};
   let bot = qq.enabled && qq.mode === 'official' ? start(qq, engine) : null;
   let queue = Promise.resolve();
   let closing = false;
+  let attempt;
+  let scanState = null;
+  let scannedUser = null;
+  function endScan(state = null) {
+    const old = attempt;
+    attempt = undefined;
+    scanState = state;
+    if (old) { clearTimeout(old.timer); old.controller.abort(); }
+  }
+  function beginScan() {
+    endScan({phase: 'loading'});
+    const current = {controller: new AbortController()};
+    attempt = current;
+    const failed = () => { if (attempt === current) endScan({phase: 'failed'}); };
+    current.timer = setTimeout(failed, 5 * 60_000);
+    current.timer.unref();
+    try {
+      scan({
+        async onQrDisplayed(url) {
+          if (attempt !== current) return;
+          const frame = {};
+          current.frame = frame;
+          try {
+            const image = await QRCode.toDataURL(url, {width: 220, margin: 4});
+            if (attempt === current && current.frame === frame) scanState = {phase: 'waiting', image};
+          } catch { failed(); }
+        },
+        onQrExpired() {
+          if (attempt === current) { current.frame = null; scanState = {phase: 'loading'}; }
+        },
+        onSuccess(credentials) {
+          if (attempt !== current) return;
+          scanState = {phase: 'connecting'};
+          const task = queue.then(async () => {
+            if (attempt !== current || closing) return;
+            const [credential] = credentials;
+            if (!credential?.appSecret) throw new Error('Missing credentials');
+            await apply({action: 'connect', appId: String(credential.appId), appSecret: credential.appSecret}, current);
+            if (typeof credential.userOpenid === 'string' && /^[\w-]{1,128}$/.test(credential.userOpenid)) {
+              scannedUser = credential.userOpenid;
+            }
+            endScan();
+          });
+          queue = task.catch(failed);
+        },
+        onFailure: failed
+      }, {signal: current.controller.signal, displayQrCodeToConsole: false, source: 'deepseek-harness'});
+    } catch { failed(); }
+  }
   function status() {
     if (qq.enabled && qq.mode !== 'official') return {mode: 'onebot'};
+    const gateway = bot?.status();
     return {
       mode: qq.enabled ? 'official' : 'disabled', appId: qq.appId ?? '',
       hasSecret: Boolean(qq.appSecret || process.env[qq.appSecretEnv]),
       allowedUsers: qq.allowedUsers ?? [], ownerOpenId: qq.ownerOpenId ?? '',
-      ...bot?.status()
+      ...gateway, pairedOpenId: gateway?.pairedOpenId || scannedUser, scan: scanState
     };
   }
   async function persist(next) {
@@ -34,9 +86,11 @@ export function createQQSettings(config, engine, start = startOfficialQQ) {
       await rename(temp, path);
     } finally { await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
   }
-  async function apply(input) {
+  async function apply(input, fromScan) {
     if (closing) throw new QQInputError('插件正在关闭');
     if (status().mode === 'onebot') throw new QQInputError('当前使用 OneBot，请先在配置中停用 OneBot。');
+    if (input.action === 'scan') { beginScan(); return status(); }
+    if (input.action === 'cancelScan') { endScan(); return status(); }
     let next;
     if (input.action === 'connect') {
       const {appId, appSecret = ''} = input;
@@ -52,15 +106,20 @@ export function createQQSettings(config, engine, start = startOfficialQQ) {
       if (!next.appSecret && !canReuseEnv) throw new QQInputError('请填写此机器人的 AppSecret。');
     } else if (input.action === 'authorize') {
       const id = input.openId;
-      if (!bot || !id || id !== bot.status().pairedOpenId) throw new QQInputError('配对信息已变化，请刷新后再授权。');
+      if (!bot || !id || id !== status().pairedOpenId) throw new QQInputError('配对信息已变化，请刷新后再授权。');
       next = {...qq, allowedUsers: [...new Set([...qq.allowedUsers, id])]};
       if (input.shareOwner === true) next.ownerOpenId = id;
     } else if (input.action === 'disconnect') {
       next = {...qq, mode: 'official', enabled: false};
     } else { throw new QQInputError('不支持的操作。'); }
     await persist(next);
-    if (input.action === 'authorize') Object.assign(qq, next);
+    if (input.action === 'authorize') {
+      Object.assign(qq, next);
+      scannedUser = null;
+    }
     else {
+      if (!fromScan) endScan();
+      scannedUser = null;
       await bot?.close();
       bot = null;
       qq = next;
@@ -76,6 +135,6 @@ export function createQQSettings(config, engine, start = startOfficialQQ) {
       queue = task.catch(() => {});
       return task;
     },
-    async close() { closing = true; await queue; await bot?.close(); }
+    async close() { closing = true; endScan(); await queue; await bot?.close(); }
   };
 }

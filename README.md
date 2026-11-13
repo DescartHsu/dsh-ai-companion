@@ -48,17 +48,17 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-从 npm 安装已发布的 0.1.3；体验本文的 0.1.5 开发版请使用下方压缩包安装命令。
+从 npm 安装已发布的 0.1.5；体验本文的 0.1.6 开发版请使用下方压缩包安装命令。
 
 ```powershell
-dsh plugin --profile desktop add dsh-ai-companion@0.1.3
+dsh plugin --profile desktop add dsh-ai-companion@0.1.5
 ```
 
 从源码或 GitHub Release 安装时，可使用同版本的压缩包。源码目录中执行下方命令，已有压缩包时直接执行第二行。同一 dataDir 同时只能启动一个实例，切换到桌面前请先停止独立运行实例。完整安装流程仍需在目标 0.2.1 桌面验证。
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add "./dsh-ai-companion-0.1.5.tgz"
+dsh plugin --profile desktop add "./dsh-ai-companion-0.1.6.tgz"
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
@@ -71,7 +71,7 @@ dsh plugin --profile desktop add "./dsh-ai-companion-0.1.5.tgz"
 
 ## QQ 官方机器人私聊
 
-桌面版打开 **设置 → AI伙伴 → QQ Bot 接入**，填写 QQ 机器人开放平台提供的 AppID 和 AppSecret，点击 **保存并连接**。显示「已连接」后，用手机 QQ 私聊机器人发送页面上的完整 `/pair` 命令。回到设置，核对配对账号并点击 **授权此账号**；需要共享桌面记忆时先勾选对应选项。授权即时生效，聊天回复还需配置角色模型。使用沙箱时请在 QQ 开放平台添加测试账号。
+打开 **设置 → AI伙伴**，默认显示「角色状态」。点击横向排列的 **QQ Bot**，选择 **扫码接入** 并用手机 QQ 确认绑定，或点击 **手动接入** 输入 AppID 和 AppSecret 后保存连接。每个 AI伙伴实例连接一个官方 QQ 机器人。显示「已连接」后，用手机 QQ 私聊机器人发送页面上的完整 `/pair` 命令。回到设置，核对配对账号并点击 **授权此账号**；需要共享桌面记忆时先勾选对应选项。授权即时生效，聊天回复还需配置角色模型。使用沙箱时请在 QQ 开放平台添加测试账号。
 
 桌面保存的凭据与授权名单位于数据目录的 `qq-official.private.json`，其中包含本地明文密钥，请勿分享该文件。此文件优先于主配置中的官方 QQ 设置。可在页面断开连接，重启后保留选择。已有 OneBot 11 配置继续由主配置管理。
 

@@ -111,11 +111,18 @@ test('settings navigation mounts a live state page with refresh, error feedback 
   try {
     await act(async () => root.render(React.createElement(Page)));
     const text = dom.window.document.body.textContent;
-    assert.ok(text.includes('QQ Bot 接入'));
+    const button = name => [...dom.window.document.querySelectorAll('button')].find(item => item.textContent === name);
+    assert.ok(!text.includes('QQ Bot 接入'));
+    assert.equal(dom.window.document.querySelector('form'), null);
+    await act(async () => button('QQ Bot').click());
+    assert.ok(!dom.window.document.body.textContent.includes('模拟心率'));
+    assert.ok(button('扫码接入'));
+    assert.equal(dom.window.document.querySelector('form'), null);
+    await act(async () => button('手动接入').click());
     const secret = dom.window.document.querySelector('input[type=password]');
     assert.equal(secret.value, '');
     assert.equal(secret.required, false);
-    assert.ok(text.includes('/pair test-code'));
+    assert.ok(dom.window.document.body.textContent.includes('/pair test-code'));
     for (const label of ['澜', '心情', '精力', '81.3', '信任度', '模拟心率', '73']) assert.ok(text.includes(label));
     await act(async () => dom.window.document.querySelector('button').click());
     assert.equal(calls, 2);
@@ -127,6 +134,8 @@ test('settings navigation mounts a live state page with refresh, error feedback 
       {action: 'connect', appId: '123', appSecret: ''},
       {action: 'authorize', openId: 'visitor', shareOwner: true}
     ]);
+    await act(async () => button('角色状态').click());
+    assert.equal(dom.window.document.querySelector('form'), null);
     fail = true;
     await act(async () => { for (const update of timers) await update(); });
     assert.match(dom.window.document.querySelector('[role="alert"]').textContent, /无法读取/);
