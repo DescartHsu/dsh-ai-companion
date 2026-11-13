@@ -25,6 +25,23 @@ test('memory survives restart; identities stay isolated; deletion persists', asy
   await engine.stop(); const next = await new Companion(config,{complete:async()=> 'ok'}).start();
   try { assert.equal(next.user('owner').memories[0].text,'喜欢茶'); assert.equal(next.user('owner').history.length,2); await next.forget('owner',m.id); await next.clear('owner'); assert.equal(JSON.parse(await readFile(next.path)).users.owner,undefined); } finally {await next.stop();}
 });
+test('character gender persists across restart and is used in the next model prompt', async t => {
+  const {config, engine} = await fixture(t);
+  assert.equal(engine.gender, 'female');
+  await assert.rejects(engine.setGender('invalid'));
+  await engine.setGender('male');
+  await engine.stop();
+  const restored = await new Companion(config, {complete: async messages => {
+    assert.match(messages[0].content, /角色性别：男/);
+    return '你好';
+  }}).start();
+  try {
+    assert.equal(restored.gender, 'male');
+    await restored.chat('owner', '你好');
+    await restored.setGender('female');
+    assert.equal(restored.gender, 'female');
+  } finally { await restored.stop(); }
+});
 test('paginated memories remain isolated and failed writes roll back', async t => {
   const {engine} = await fixture(t);
   await engine.remember('qq:42', 'private');

@@ -241,6 +241,22 @@ window.__ModuleLoader__.load({
     function StatusPage({pickDirectory}) {
       const [tab, setTab] = React.useState('角色状态');
       const [data, setData] = React.useState(null);
+      const [savingGender, setSavingGender] = React.useState(false);
+      const [genderError, setGenderError] = React.useState('');
+      async function chooseGender(gender) {
+        if (savingGender || data?.gender === gender) return;
+        setSavingGender(true);
+        setGenderError('');
+        try {
+          const response = await fetch('/api/ai-companion/gender', {method: 'POST',
+            headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gender})});
+          if (!response.ok) throw new Error();
+          const saved = await response.json();
+          setData(previous => ({...previous, gender: saved.gender}));
+          refresh();
+        } catch { setGenderError('角色选择未保存，请重试。'); }
+        finally { setSavingGender(false); }
+      }
       const [error, setError] = React.useState('');
       const [busy, setBusy] = React.useState(true);
       const [revision, refresh] = React.useReducer(value => value + 1, 0);
@@ -292,9 +308,14 @@ window.__ModuleLoader__.load({
         !data && !error && h('p', {role: 'status', style: secondary}, '正在读取角色状态…'),
         tab === 'QQ Bot' && data && (data.qq ? h(QQPanel, {qq: data.qq, refresh, pickDirectory}) : h('p', null, '需要 DSH 主人权限才能管理 QQ Bot。')),
         tab === '角色状态' && data && h('div', {className: 'ac-profile'},
-          h('img', {src: '/api/ai-companion/character.webp', alt: data.name + '的 3D 风格全身立绘', width:800, height:1000}),
+          h('img', {src: data.gender === 'male' ? '/api/ai-companion/character-male.webp' : '/api/ai-companion/character.webp',
+            alt: data.name + '的' + (data.gender === 'male' ? '男性' : '女性') + '角色立绘', width:800, height:1000}),
           h('div', {className: 'ac-profile-info'},
           h('h3', null, data.name),
+          data.canEditGender && h('div', {className: 'ac-tabs', role: 'group', 'aria-label': '角色性别', style: {marginTop:0}},
+            ...[['female','女'], ['male','男']].map(([gender,label]) => h('button', {key:gender, type:'button',
+              disabled:savingGender, 'aria-pressed':(data.gender || 'female') === gender, onClick:() => chooseGender(gender)}, label))),
+          genderError && h('p', {role:'alert'}, genderError),
           error && h('p', {style: secondary}, '以下显示上次读取的状态'),
           h('dl', {className: 'ac-metrics'},
             ...metrics.map(([label, value, unit]) => h('div', {key: label},

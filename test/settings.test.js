@@ -23,7 +23,7 @@ test('settings status enforces host access and returns only name and simulated s
       });
     }
   };
-  registerSettings(ctx, {config: {character: {name: '澜'}, token: 'secret'}, snapshot: () => state});
+  registerSettings(ctx, {config: {character: {name: '澜'}, token: 'secret'}, gender:'female', snapshot: () => state});
   const response = {writeHead(code) {this.status = code;}, end(body) {this.body = JSON.parse(body);}};
   reject = 401;
   route.handler({method: 'GET'}, response);
@@ -33,7 +33,7 @@ test('settings status enforces host access and returns only name and simulated s
   assert.equal(response.status, 405);
   route.handler({method: 'GET'}, response);
   assert.equal(response.status, 200);
-  assert.deepEqual(response.body, {name: '澜', state});
+  assert.deepEqual(response.body, {name: '澜', gender:'female', canEditGender:false, state});
   ctx.dispose();
   assert.ok(released);
 });

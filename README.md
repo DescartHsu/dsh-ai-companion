@@ -17,7 +17,7 @@
 4. 每个身份独立保存最近 40 条对话、最多 500 条显式记忆；提示中使用最近 20 条对话和最近 20 条记忆。明确添加/删除记忆，不自动提取长期事实。原子文件替换、单进程数据锁。
 5. QQ 支持腾讯官方机器人 WebSocket 和已有 OneBot 11 HTTP 服务，两种通道都按白名单处理私聊文字。
 6. 仅监听 127.0.0.1 的带令牌管理 API；预留 Live2D、主动聊天、语音、生图和视频的类型契约。
-7. DSH 设置左侧的「AI伙伴」角色状态页展示本地打包的原创 3D 风格全身立绘，并显示角色心情、精力、信任度和模拟心率，每 5 秒自动刷新，也可点击「刷新」手动读取。
+7. DSH 设置左侧的「AI伙伴」角色状态页展示本地打包的原创 3D 风格全身立绘，主人可选择男或女，选择随角色数据保存，并在下一轮对话中生效，并显示角色心情、精力、信任度和模拟心率，每 5 秒自动刷新，也可点击「刷新」手动读取。
 
 ## 先独立运行
 
@@ -48,7 +48,7 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-从 npm 安装已发布的 0.1.8；体验本文的 0.1.9 开发版请使用下方压缩包安装命令。
+从 npm 安装已发布的 0.1.8；体验本文的 0.1.10 开发版请使用下方压缩包安装命令。
 
 ```powershell
 dsh plugin --profile desktop add dsh-ai-companion@0.1.8
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add dsh-ai-companion@0.1.8
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add "./dsh-ai-companion-0.1.9.tgz"
+dsh plugin --profile desktop add "./dsh-ai-companion-0.1.10.tgz"
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
