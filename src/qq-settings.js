@@ -75,6 +75,7 @@ export function createQQSettings(config, engine, start = startOfficialQQ, scan =
       mode: qq.enabled ? 'official' : 'disabled', appId: qq.appId ?? '',
       hasSecret: Boolean(qq.appSecret || process.env[qq.appSecretEnv]),
       allowedUsers: qq.allowedUsers ?? [], ownerOpenId: qq.ownerOpenId ?? '',
+      harness: qq.harness ?? null, harnessAvailable: Boolean(engine.harnessRouting),
       ...gateway, pairedOpenId: gateway?.pairedOpenId || scannedUser, scan: scanState
     };
   }
@@ -89,6 +90,22 @@ export function createQQSettings(config, engine, start = startOfficialQQ, scan =
   async function apply(input, fromScan) {
     if (closing) throw new QQInputError('插件正在关闭');
     if (status().mode === 'onebot') throw new QQInputError('当前使用 OneBot，请先在配置中停用 OneBot。');
+    if (input.action === 'catalog') {
+      if (!engine.harnessRouting) throw new QQInputError('DSH 会话服务尚未就绪。');
+      return engine.harnessRouting.catalog();
+    }
+    if (input.action === 'routing') {
+      if (input.appId !== (qq.appId ?? '')) throw new QQInputError('机器人已变化，请刷新重试。');
+      let harness = null;
+      if (input.mode === 'dsh') {
+        if (!engine.harnessRouting) throw new QQInputError('DSH 会话服务尚未就绪。');
+        try { harness = await engine.harnessRouting.select(input); }
+        catch { throw new QQInputError('无法保存，请确认模型可用、目录存在并刷新列表。'); }
+      } else if (input.mode !== 'companion') throw new QQInputError('未知的会话模式。');
+      await persist({...qq, mode: 'official', harness});
+      qq.harness = harness;
+      return status();
+    }
     if (input.action === 'scan') { beginScan(); return status(); }
     if (input.action === 'cancelScan') { endScan(); return status(); }
     let next;
@@ -99,6 +116,7 @@ export function createQQSettings(config, engine, start = startOfficialQQ, scan =
       if (String(config.ownerId).startsWith('qqbot:')) throw new QQInputError('请先调整配置中的 ownerId。');
       const same = appId === qq.appId;
       next = {enabled: true, mode: 'official', appId, appSecretEnv: qq.appSecretEnv || 'QQBOT_APP_SECRET',
+        harness: same || !qq.appId ? qq.harness ?? null : null,
         allowedUsers: same ? qq.allowedUsers ?? [] : [], ownerOpenId: same ? qq.ownerOpenId ?? '' : ''};
       if (appSecret.trim()) next.appSecret = appSecret.trim();
       else if (same && qq.appSecret) next.appSecret = qq.appSecret;

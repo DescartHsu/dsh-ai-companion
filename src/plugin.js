@@ -1,6 +1,7 @@
 import { startRuntime } from './runtime.js';
 import { desktopConfigPath } from './config.js';
 import { registerSettings } from './settings.js';
+import { createHarnessRouting } from './qq-harness.js';
 
 export const name = 'dsh-ai-companion';
 export const inject = ['tools'];
@@ -11,6 +12,11 @@ export async function apply(ctx, config = {}) {
   {
     try {
       if (ctx.inject) registerSettings(ctx, runtime.engine, runtime.qq);
+      ctx.inject?.(['agents','workspaceRegistry','llm','sessionPersistence','systemPrompt','tools','agentDefaultModel'], child => {
+        const routing = createHarnessRouting(child, runtime.engine.config);
+        runtime.engine.harnessRouting = routing;
+        return () => { if (runtime.engine.harnessRouting === routing) delete runtime.engine.harnessRouting; };
+      });
       ctx.tools.register({
         name:'companion_chat', description:'与 AI伙伴聊天。仅在用户要求时调用；返回角色原话。',
         parameters:{type:'object',properties:{text:{type:'string',minLength:1,maxLength:8000}},required:['text'],additionalProperties:false},

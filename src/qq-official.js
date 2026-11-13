@@ -48,7 +48,12 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
     const identity = senderId === config.ownerOpenId ? engine.config.ownerId
       : 'qqbot:' + createHash('sha256').update(config.appId + ':' + senderId).digest('hex');
     async function respond() {
-      const {reply} = await engine.chat(identity, content);
+      let llm;
+      if (config.harness) {
+        if (!engine.harnessRouting) throw new Error('DSH 会话服务不可用');
+        llm = engine.harnessRouting.conversation(config.harness, config.appId, senderId, controller.signal);
+      }
+      const {reply} = await engine.chat(identity, content, llm);
       if (!controller.signal.aborted) await bot.sendText({scope: 'c2c', targetId: senderId, msgId: messageId}, reply);
     }
     const task = respond().catch(() => { lastError = 'QQ message handling failed'; });

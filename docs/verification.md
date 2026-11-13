@@ -1,5 +1,11 @@
 # 接口与验证记录
 
+## 0.1.7 QQ 工作区与模型选择
+
+对照 dsh-im 的 `v5.10.0` 标签，核查 DSH `dsh-v0.2.1-rc.5` 的 WorkspaceRegistry、LLM 模型目录、AgentRegistry.create/resume、Agent.whenIdle 和会话存储接口。页面交互测试覆盖选择与提交；QQ 模拟网关测试覆盖应用选择、下条消息路由与配置恢复。
+
+`test/routing-smoke.cjs` 在临时目录使用同版本的 `@deepseek-ai/dsh-agent-loop-testkit` 和 `@deepseek-ai/dsh-session-persistence-jsonl` 运行。设置 `DSH_SDK_ROOT` 指向其 `node_modules/@deepseek-ai` 后运行 `node test/routing-smoke.cjs`。该测试使用真实 AgentLoop、工具注册表、模型路由及 JSONL 存储，用测试工作区目录和模拟模型验证会话的 cwd、实际请求模型、角色提示、跨轮恢复及多用户隔离。完整桌面目录对话框、真实 QQ、在线模型与用户自定义预设仍待联调。
+
 ## AI伙伴 0.1.4 开发验证
 
 对照官方标签 `dsh-v0.2.1-rc.5` 的工具插件和设置页。在临时目录安装该标签对应的 `@deepseek-ai/dsh-tools@0.2.1-rc.5`、Cordis 4.0.5、Loader 1.0.6，将 `DSH_SDK_ROOT` 指向该目录的 `node_modules/@deepseek-ai`，执行 `node test/host-smoke.cjs`。实际 Loader 选取默认导出后，Cordis 成功注册五个工具，测试读取了角色状态，卸载后状态路由和数据锁均已释放。系统提示、HTTP 注册和连接鉴权使用测试替身。完整桌面、真实模型与 QQ 账号收发仍待联调。[上游工具注册](https://github.com/deepseek-ai/deepseek-harness/blob/b830ec950faba0a46dda564be3e2d854afed94f1/packages/todo/tool-todo/src/index.ts) · [设置导航接口](https://github.com/deepseek-ai/deepseek-harness/blob/b830ec950faba0a46dda564be3e2d854afed94f1/packages/client/ui-settings-general/src/client/index.ts)

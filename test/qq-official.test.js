@@ -107,7 +107,10 @@ test('official SDK connects, replies only to allowed C2C text and resumes after 
   const qq = {enabled: true, mode: 'official', appId: '1234', appSecretEnv: 'COMPANION_QQ_TEST_SECRET',
     ownerOpenId: 'owner-openid', allowedUsers: ['owner-openid', 'friend']};
   const turns = [];
-  const engine = {config: {ownerId: 'owner'}, async chat(id, text) { turns.push({id, text}); return {reply: '回信'}; }};
+  const engine = {config: {ownerId: 'owner'}, async chat(id, text, adapter) {
+    turns.push({id, text});
+    return {reply: adapter ? await adapter.complete() : '回信'};
+  }};
   const dir = await mkdtemp(join(tmpdir(), 'qq-settings-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
   const config = {qq: {...qq, enabled: false}, dataDir: dir, ownerId: 'owner'};
@@ -172,6 +175,18 @@ test('official SDK connects, replies only to allowed C2C text and resumes after 
   dispatch('visitor', '6');
   await until(() => replies.length === 3);
   assert.equal(turns[2].id, 'owner');
+  const route = {workspaceId:'workspace-1', model:{provider:'p',model:'m'}, preset:''};
+  engine.harnessRouting = {select: async () => route, conversation(actual, app, sender) {
+    assert.deepEqual(actual, route);
+    assert.equal(app, qq.appId);
+    assert.equal(sender, 'visitor');
+    return {complete:async () => '来自选定模型'};
+  }};
+  await official.update({action:'routing', appId:qq.appId, mode:'dsh', ...route});
+  assert.deepEqual((await loadConfig(configFile)).qq.harness, route);
+  dispatch('visitor', '7');
+  await until(() => replies.length === 4);
+  assert.equal(replies[3].body.content, '来自选定模型');
   await official.update({action: 'disconnect'});
   assert.equal(official.status().mode, 'disabled');
   assert.equal((await managedQQ(dir)).enabled, false);
