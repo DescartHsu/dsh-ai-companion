@@ -3,6 +3,75 @@ window.__ModuleLoader__.load({
   factory: require => {
     const React = require('react');
     const h = React.createElement;
+    const styles = `
+      .ac-settings {
+        --ac-surface: var(--dsw-alias-bg-layer-1, Canvas);
+        --ac-ink: var(--dsw-alias-label-primary, CanvasText);
+        --ac-muted: var(--dsw-alias-label-secondary, color-mix(in srgb, var(--ac-ink) 68%, var(--ac-surface)));
+        --ac-line: var(--dsw-alias-border-l2, color-mix(in srgb, var(--ac-ink) 18%, var(--ac-surface)));
+        --ac-wash: color-mix(in srgb, var(--ac-surface) 94%, var(--ac-ink));
+        box-sizing: border-box; container-type: inline-size; width: 100%; max-width: 880px;
+        margin-inline: auto; padding: clamp(14px, 3vw, 30px); color: var(--ac-ink); font: inherit;
+      }
+      .ac-settings *, .ac-settings *::before, .ac-settings *::after { box-sizing: border-box; }
+      .ac-settings button, .ac-settings input, .ac-settings select { font: inherit; }
+      .ac-settings button { cursor: pointer; }
+      .ac-settings :is(button,select,input,summary):focus-visible { outline: 3px solid #338ce2; outline-offset: 3px; }
+      .ac-tabs { display: inline-flex; gap: 4px; margin: 16px 0; padding: 4px; background: var(--ac-wash); border-radius: 12px; }
+      .ac-tabs button { border: 0; color: var(--ac-muted); background: transparent; border-radius: 9px; padding: 7px 18px; font-size: 14px; }
+      .ac-tabs button[aria-pressed=true] { background: var(--ac-surface); color: var(--ac-ink); font-weight: 650; box-shadow: 0 1px 5px #0002; }
+      .ac-qq { display: grid; gap: 14px; font-size: 14px; line-height: 1.55; }
+      .ac-qq h3, .ac-qq p { margin: 0; }
+      .ac-qq button { min-height: 34px; padding: 6px 13px; border: 1px solid var(--ac-line); border-radius: 8px; background: var(--ac-surface); color: var(--ac-ink); font-size: 13px; font-weight: 550; }
+      .ac-qq button:hover:not(:disabled) { filter: brightness(.94); }
+      .ac-qq button:disabled { opacity: .55; cursor: default; }
+      .ac-hero { position: relative; isolation: isolate; overflow: hidden; display: grid; gap: 6px; padding: 22px 24px;
+        border-radius: 17px; color: #f1f8ff; background: linear-gradient(112deg,#152e4b,#1f4861 70%,#29656a); }
+      .ac-hero::after { content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+        background: repeating-radial-gradient(circle at 97% 18%,transparent 0 19px,#c4fff51a 20px,transparent 21px 40px);
+        mask-image: linear-gradient(90deg, transparent 42%, black); }
+      .ac-hero-top,.ac-section-head,.ac-form-foot,.ac-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+      .ac-hero h3 { color:inherit; font-size:24px; font-weight:650; letter-spacing:.01em; }
+      .ac-hero p { color:#d3e7f1; }
+      .ac-chat-icon { width:36px; height:36px; border-radius:11px; background:#ffffff1b; display:grid; place-items:center; border:1px solid #ffffff36; }
+      .ac-chat-icon i { display:block; position:relative; width:19px; height:14px; border-radius:5px; background:#d9f8ff; }
+      .ac-chat-icon i::after { content:''; position:absolute; bottom:-3px; left:4px; border:4px solid transparent; border-left-color:#d9f8ff; }
+      .ac-chat-icon i::before { content:''; position:absolute; top:6px; left:4px; width:3px; height:3px; border-radius:50%; background:#2f556d; box-shadow:5px 0 #2f556d,10px 0 #2f556d; }
+      .ac-status { display:inline-flex; align-items:center; gap:7px; color:#fff; background:#142f43; border:1px solid #ffffff45; border-radius:99px; padding:4px 11px; font-size:12px; }
+      .ac-status::before { content:''; width:7px; height:7px; border-radius:50%; background:#c6d4de; }
+      .ac-status[data-state=connected]::before { background:#6de0b3; }
+      .ac-status:is([data-state=connecting],[data-state=reconnecting])::before { background:#ffce7a; }
+      .ac-status[data-state=failed]::before { background:#ff9997; }
+      .ac-actions { justify-content:flex-start; margin-top:10px; }
+      .ac-hero button { color:white; background:#203d52; border-color:#ffffff50; }
+      .ac-hero .ac-scan { color:#173848; background:#def8f3; border-color:transparent; }
+      .ac-disconnect { margin-inline-start:auto; }
+      .ac-card { min-width:0; margin:0; background:var(--ac-surface); border:1px solid var(--ac-line); border-radius:16px; padding:20px 22px; }
+      .ac-card h3 { font-size:17px; font-weight:650; color:var(--ac-ink); }
+      .ac-section-head { margin-bottom:14px; }
+      .ac-card .ac-link { min-height:28px; padding:2px 8px; color:var(--ac-muted); background:transparent; }
+      .ac-fields,.ac-manual { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 18px; }
+      .ac-manual h3 { grid-column:1/-1; } .ac-manual button { justify-self:start; }
+      .ac-field { display:grid; align-content:start; min-width:0; gap:6px; font-size:13px; font-weight:550; }
+      .ac-field :is(input,select) { width:100%; min-width:0; height:39px; padding:0 10px; border:1px solid var(--ac-line); border-radius:8px; background:var(--ac-wash); color:var(--ac-ink); font-size:14px; font-weight:400; text-overflow:ellipsis; }
+      .ac-form-foot { border-top:1px solid var(--ac-line); margin-top:18px; padding-top:14px; }
+      .ac-qq small,.ac-qq .ac-hint { display:block; color:var(--ac-muted); font-size:13px; }
+      .ac-qq .ac-primary,.ac-manual button[type=submit] { background:#215a65; border-color:transparent; color:white; }
+      .ac-command { display:block; overflow-wrap:anywhere; margin:8px 0; padding:10px 12px; border-radius:8px; background:var(--ac-wash); user-select:all; }
+      .ac-account { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; }
+      .ac-account p { flex-basis:100%; overflow-wrap:anywhere; }
+      .ac-check { display:flex; align-items:center; gap:9px; cursor:pointer; } .ac-check input { width:17px; height:17px; accent-color:#23717a; }
+      .ac-qq details { margin-top:12px; padding-top:12px; border-top:1px solid var(--ac-line); overflow-wrap:anywhere; }
+      .ac-qq summary { cursor:pointer; } .ac-scan-panel { display:grid; justify-items:center; gap:12px; text-align:center; }
+      .ac-scan-panel img { max-width:100%; height:auto; border:1px solid var(--ac-line); border-radius:10px; }
+      .ac-qq [role=alert] { border-inline-start:3px solid #d67e3b; padding:8px 12px; background:var(--ac-surface); }
+      @container (max-width:480px) {
+        .ac-fields,.ac-manual { grid-template-columns:minmax(0,1fr); }
+        .ac-card,.ac-hero { padding:16px; } .ac-disconnect { margin-inline-start:0; }
+        .ac-form-foot { align-items:start; }
+        .ac-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+      }
+    `;
     const connectionLabels = {connecting: '连接中', connected: '已连接', reconnecting: '重新连接中',
       disconnected: '已断开', failed: '连接失败'};
     async function qqAction(input, signal) {
@@ -48,34 +117,36 @@ window.__ModuleLoader__.load({
         } catch (error) {setNotice(error.message);}
         finally {setBusy(false);}
       }
-      const field = {display: 'grid', gap: 4, margin: '10px 0', maxWidth: 480};
-      return h('form', {onSubmit: submit, 'aria-label': 'QQ 会话设置'},
-        h('h4', null, '会话设置'),
-        h('label', {style: field}, '回复方式', h('select', {value: mode, onChange: e => setMode(e.target.value)},
+      return h('form', {className: 'ac-card', onSubmit: submit, 'aria-label': 'QQ 会话设置'},
+        h('header', {className: 'ac-section-head'}, h('h3', null, '会话设置'),
+          qq.harnessAvailable && h('button', {type: 'button', className: 'ac-link', onClick: reload}, '刷新列表')),
+        h('div', {className: 'ac-fields'},
+        h('label', {className: 'ac-field'}, '回复方式', h('select', {value: mode, onChange: e => setMode(e.target.value)},
           h('option', {value: 'companion'}, 'AI伙伴配置文件中的模型'),
           h('option', {value: 'dsh', disabled: !qq.harnessAvailable}, qq.harnessAvailable ? 'DSH 工作区与模型' : 'DSH 会话服务未就绪'))),
         (qq.harnessAvailable || mode === 'dsh') && h(React.Fragment, null,
-          h('label', {style: field}, '工作区', h('select', {value: workspace, onChange: e => {setWorkspace(e.target.value); setMode('dsh');}},
+          h('label', {className: 'ac-field'}, '工作区', h('select', {value: workspace, onChange: e => {setWorkspace(e.target.value); setMode('dsh');}},
             h('option', {value: ''}, 'AI伙伴专用目录'),
             workspace && workspace !== '@directory' && !catalog?.workspaces.some(w => w.id === workspace) && h('option', {value: workspace}, '已保存的工作区（列表中未找到）'),
             ...(catalog?.workspaces || []).map(w => h('option', {key: w.id, value: w.id}, w.title + ' · ' + w.path)),
             h('option', {value: '@directory'}, '选择其他目录…'))),
-          workspace === '@directory' && h('label', {style: field}, '目录路径',
+          workspace === '@directory' && h('label', {className: 'ac-field'}, '目录路径',
             h('input', {required: true, value: path, placeholder: '输入工作区绝对路径', onChange: e => setPath(e.target.value)}),
             pickDirectory && h('button', {type: 'button', onClick: async () => {
               try { const dir = await pickDirectory(); if (dir) setPath(dir); }
               catch { setNotice('目录选择器不可用，可手动输入绝对路径。'); }
             }}, '浏览目录')),
-          h('label', {style: field}, '模型', h('select', {value: model, onChange: e => {setModel(e.target.value); setMode('dsh');}},
+          h('label', {className: 'ac-field'}, '模型', h('select', {value: model, onChange: e => {setModel(e.target.value); setMode('dsh');}},
             h('option', {value: ''}, '跟随 DSH 默认模型'),
             model && !catalog?.models.some(m => encode(m) === model) && h('option', {value: model}, JSON.parse(model).join(' / ')),
             ...(catalog?.models || []).map(m => h('option', {key: encode(m), value: encode(m)}, m.label)))),
-          (catalog?.presets?.length > 0 || preset) && h('label', {style: field}, '智能体预设', h('select', {value:preset, onChange:e=>{setPreset(e.target.value); setMode('dsh');}},
+          (catalog?.presets?.length > 0 || preset) && h('label', {className: 'ac-field'}, '智能体预设', h('select', {value:preset, onChange:e=>{setPreset(e.target.value); setMode('dsh');}},
             h('option', {value:''}, '跟随 DSH 默认预设'),
             ...(catalog?.presets || []).map(p => h('option', {key:p.id, value:p.id}, p.label)))),
-          mode === 'dsh' && h('p', null, '已授权的 QQ 账号将通过 DSH 在所选工作区对话，并可调用该会话开放的工具。'),
-          h('button', {type: 'button', onClick: reload}, '刷新工作区与模型列表')),
-        h('button', {type: 'submit', disabled: busy || (mode === 'dsh' && (!catalog || !qq.harnessAvailable))}, '保存会话设置'),
+          )),
+        h('footer', {className: 'ac-form-foot'},
+          h('small', null, mode === 'dsh' ? '已授权账号可调用此工作区中的会话工具。' : '使用 AI伙伴配置文件中的模型回复。'),
+          h('button', {type: 'submit', className: 'ac-primary', disabled: busy || (mode === 'dsh' && (!catalog || !qq.harnessAvailable))}, '保存会话设置')),
         notice && h('p', {role: 'status'}, notice));
     }
     function QQPanel({qq, refresh, pickDirectory}) {
@@ -104,53 +175,53 @@ window.__ModuleLoader__.load({
         } catch (err) { setNotice(err.message || '无法连接设置服务。'); }
         finally { setBusy(false); }
       }
-      const field = {display: 'grid', gap: 6, maxWidth: 420, marginBottom: 12};
-      const inputStyle = {padding: '8px 10px', borderRadius: 8, color: 'inherit', background: 'transparent',
-        border: '1px solid var(--dsw-alias-border-l2, #8886)', font: 'inherit'};
-      const actionStyle = {...inputStyle, padding: '7px 14px', cursor: 'pointer'};
       const priorSecret = qq.hasSecret && (!qq.appId || currentId === qq.appId);
       const scanning = qq.scan && qq.scan.phase !== 'failed';
-      return h('section', {style: {marginTop: 28}},
-        h('h3', null, 'QQ Bot 接入'),
-        qq.mode === 'onebot' ? h('p', null, '当前使用 OneBot 11，本机配置中可管理此连接。') :
+      return h('section', {className: 'ac-qq', 'aria-label': 'QQ Bot 设置'},
+        qq.mode === 'onebot' ? h('p', {className: 'ac-card'}, '当前使用 OneBot 11，本机配置中可管理此连接。') :
           h(React.Fragment, null,
-            h('div', {style: {padding: 16, border: '1px solid var(--dsw-alias-border-l2, #8884)', borderRadius: 12}},
-              h('strong', null, qq.appId ? '已配置的机器人' : '尚未绑定 QQ 机器人'),
-              qq.appId && h('p', null, 'AppID ', h('code', null, qq.appId)),
-              h('p', {role: 'status'}, connectionLabels[qq.connection] || '未连接'),
-              qq.appId && qq.hasSecret && h('button', {type: 'button', disabled: busy, onClick: () => save({action: 'connect', appId: qq.appId})}, '重新连接'),
-              qq.mode === 'official' && h('button', {type: 'button', disabled: busy, style: {marginLeft: 8}, onClick: () => save({action: 'disconnect'})}, '断开连接')),
+            h('header', {className: 'ac-hero'},
+              h('div', {className: 'ac-hero-top'}, h('span', {className: 'ac-chat-icon', 'aria-hidden': true}, h('i')),
+                h('span', {className: 'ac-status', 'data-state': qq.connection, role: 'status'}, connectionLabels[qq.connection] || '未连接')),
+              h('h3', null, 'QQ 机器人'),
+              h('p', null, qq.appId ? h('code', null, 'AppID · ' + qq.appId) : '使用手机 QQ 扫码，或填写机器人凭据完成接入。'),
+              h('div', {className: 'ac-actions'},
+                h('button', {type: 'button', className: 'ac-scan', disabled: busy || scanning, onClick: () => {setManual(false); void save({action: 'scan'});}}, '扫码接入'),
+                h('button', {type: 'button', disabled: busy || scanning, 'aria-expanded': manual, onClick: () => setManual(!manual)}, manual ? '收起凭据' : '手动接入'),
+                qq.appId && qq.hasSecret && h('button', {type: 'button', disabled: busy, onClick: () => save({action: 'connect', appId: qq.appId})}, '重新连接'),
+                qq.mode === 'official' && h('button', {type: 'button', className: 'ac-disconnect', disabled: busy, onClick: () => save({action: 'disconnect'})}, '断开连接'))),
             qq.lastError && h('p', {role: 'alert'}, qq.connection === 'failed' ? '连接失败，请检查 AppID、AppSecret 和开放平台权限。' : 'QQ 消息或网关请求失败，请检查网络及模型配置。'),
-            h(ConversationSettings, {key: qq.appId, qq, refresh, pickDirectory}),
-            qq.appId && h('p', null, '接入其他 AppID 会替换当前机器人，新机器人需要重新配对。'),
-            h('div', {style: {display: 'flex', gap: 8, margin: '16px 0'}},
-              h('button', {type: 'button', style: {...actionStyle, fontWeight: 600}, disabled: busy || scanning, onClick: () => {setManual(false); void save({action: 'scan'});}}, '扫码接入'),
-              h('button', {type: 'button', style: actionStyle, disabled: busy || scanning, 'aria-expanded': manual, onClick: () => setManual(!manual)}, manual ? '收起凭据' : '手动接入')),
-            qq.scan && h('div', {'aria-live': 'polite'},
+            qq.appId && (manual || scanning) && h('p', {className: 'ac-hint'}, '接入其他 AppID 会替换当前机器人，新机器人需要重新配对。'),
+            qq.scan && h('div', {className: 'ac-card ac-scan-panel', 'aria-live': 'polite'},
               h('p', null, {loading: '正在获取二维码…', waiting: '用手机 QQ 扫码并在腾讯页面确认绑定。', connecting: '正在连接机器人…', failed: '扫码接入未完成，可重新发起。'}[qq.scan.phase]),
               qq.scan.image && h('img', {src: qq.scan.image, width: 220, height: 220, alt: 'QQ 机器人绑定二维码'}),
               scanning && h('p', null, h('button', {type: 'button', disabled: busy, onClick: () => save({action: 'cancelScan'})}, '取消扫码'))),
-            manual && h('form', {onSubmit: event => {
+            manual && h('form', {className: 'ac-card ac-manual', onSubmit: event => {
               event.preventDefault();
               void save({action: 'connect', appId: currentId.trim(), appSecret: secret});
             }},
-              h('label', {style: field}, 'AppID', h('input', {style: inputStyle, required: true, value: currentId, pattern: '[0-9]+', inputMode: 'numeric',
+              h('h3', null, '机器人凭据'),
+              h('label', {className: 'ac-field'}, 'AppID', h('input', {required: true, value: currentId, pattern: '[0-9]+', inputMode: 'numeric',
                 onChange: event => setAppId(event.target.value)})),
-              h('label', {style: field}, 'AppSecret', h('input', {style: inputStyle, type: 'password', required: !priorSecret, autoComplete: 'new-password',
+              h('label', {className: 'ac-field'}, 'AppSecret', h('input', {type: 'password', required: !priorSecret, autoComplete: 'new-password',
                 placeholder: priorSecret ? '留空使用已有密钥' : '输入 QQ 开放平台提供的密钥',
                 value: secret, onChange: event => setSecret(event.target.value)})),
               h('button', {type: 'submit', disabled: busy}, '保存并连接')),
-            qq.connection === 'connected' && h('div', null,
-              h('p', null, '在手机 QQ 中私聊机器人，发送以下配对命令：'),
-              h('code', {style: {userSelect: 'all'}}, '/pair ' + qq.pairingCode),
-              qq.pairedOpenId && h('div', null,
-                h('p', null, '配对账号：', h('code', null, qq.pairedOpenId)),
-                h('label', null, h('input', {type: 'checkbox', checked: shareOwner, onChange: e => setShareOwner(e.target.checked)}), '与桌面主人共享记忆'),
-                h('button', {type: 'button', disabled: busy, style: {marginLeft: 8},
-                  onClick: () => save({action: 'authorize', openId: qq.pairedOpenId, shareOwner})}, '授权此账号'))),
-            qq.allowedUsers?.length > 0 && h('details', null,
-              h('summary', null, '已授权账号（' + qq.allowedUsers.length + '）'),
-              h('ul', null, ...qq.allowedUsers.map(id => h('li', {key: id}, id, id === qq.ownerOpenId && ' · 与主人共享记忆')))),
+            h(ConversationSettings, {key: qq.appId, qq, refresh, pickDirectory}),
+            (qq.connection === 'connected' || qq.allowedUsers?.length > 0) && h('section', {className: 'ac-card'},
+              h('header', {className: 'ac-section-head'}, h('h3', null, '账号与权限')),
+              qq.connection === 'connected' && h(React.Fragment, null,
+                h('p', {className: 'ac-hint'}, '用手机 QQ 私聊机器人，发送配对命令。'),
+                h('code', {className: 'ac-command'}, '/pair ' + qq.pairingCode),
+                qq.pairedOpenId && h('div', {className: 'ac-account'},
+                  h('p', null, '配对账号 ', h('code', null, qq.pairedOpenId)),
+                  h('label', {className: 'ac-check'}, h('input', {type: 'checkbox', checked: shareOwner, onChange: e => setShareOwner(e.target.checked)}),
+                    h('span', null, '与桌面主人共享记忆', h('small', null, '仅在绑定自己的 QQ 时勾选。'))),
+                  h('button', {type: 'button', className: 'ac-primary', disabled: busy,
+                    onClick: () => save({action: 'authorize', openId: qq.pairedOpenId, shareOwner})}, '授权此账号'))),
+              qq.allowedUsers?.length > 0 && h('details', null,
+                h('summary', null, '已授权账号（' + qq.allowedUsers.length + '）'),
+                h('ul', null, ...qq.allowedUsers.map(id => h('li', {key: id}, id, id === qq.ownerOpenId && ' · 与主人共享记忆'))))),
             notice && h('p', {role: 'status'}, notice)));
     }
     function StatusPage({pickDirectory}) {
@@ -193,16 +264,16 @@ window.__ModuleLoader__.load({
         ['信任度', state.trust.toFixed(1), '/ 100'],
         ['模拟心率', String(state.bpm), 'bpm']
       ] : [];
-      return h('section', {style: {padding: 24, maxWidth: 760, color: 'inherit'}},
+      return h('section', {className: 'ac-settings'},
+        h('style', null, styles),
         h('div', {style: {display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16}},
           h('h2', {style: {fontSize: 20, margin: 0}}, 'AI伙伴'),
           h('button', {type: 'button', disabled: busy, onClick: refresh,
             style: {padding: '6px 14px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l2, #8886)',
               background: 'transparent', color: 'inherit', cursor: 'pointer'}}, busy ? '刷新中…' : '刷新')),
-        h('nav', {'aria-label': 'AI伙伴功能', style: {display: 'flex', gap: 6, marginTop: 18, borderBottom: '1px solid var(--dsw-alias-border-l2, #8884)'}},
+        h('nav', {'aria-label': 'AI伙伴功能', className: 'ac-tabs'},
           ...['角色状态', 'QQ Bot'].map(label => h('button', {key: label, type: 'button', 'aria-pressed': tab === label,
-            onClick: () => setTab(label), style: {padding: '8px 16px', cursor: 'pointer', color: 'inherit', background: 'transparent',
-              border: 0, borderBottom: tab === label ? '2px solid currentColor' : '2px solid transparent', fontWeight: tab === label ? 600 : 400}}, label))),
+            onClick: () => setTab(label)}, label))),
         error && h('p', {role: 'alert'}, error),
         !data && !error && h('p', {role: 'status', style: secondary}, '正在读取角色状态…'),
         tab === 'QQ Bot' && data && (data.qq ? h(QQPanel, {qq: data.qq, refresh, pickDirectory}) : h('p', null, '需要 DSH 主人权限才能管理 QQ Bot。')),
