@@ -1,4 +1,5 @@
 import { QQInputError } from './qq-settings.js';
+import { readFile } from 'node:fs/promises';
 
 export const STATUS_PATH = '/api/ai-companion/status';
 
@@ -10,6 +11,19 @@ function reply(res, code, body) {
 export function registerSettings(ctx, engine, qq) {
   // The standalone engine and minimal Cordis hosts may have no desktop server.
   ctx.inject(['webServer', 'connection'], child => {
+    child.effect(() => child.webServer.register({
+      kind: 'exact', path: '/api/ai-companion/character.webp',
+      async handler(req, res) {
+        const rejection = child.connection.requestRejection(req);
+        if (rejection !== undefined) return reply(res, rejection, {error: '无法访问角色图像'});
+        if (req.method !== 'GET') return reply(res, 405, {error: 'Method not allowed'});
+        try {
+          const image = await readFile(new URL('./character.webp', import.meta.url));
+          res.writeHead(200, {'content-type': 'image/webp', 'cache-control': 'private, max-age=3600'});
+          res.end(image);
+        } catch { reply(res, 500, {error: '角色图像读取失败'}); }
+      }
+    }), 'ai-companion: character portrait');
     const isOwner = req => child.connection.admit?.(req)?.peer?.principal?.kind === 'owner';
     if (qq) child.effect(() => child.webServer.register({
       kind: 'exact', path: '/api/ai-companion/qq',

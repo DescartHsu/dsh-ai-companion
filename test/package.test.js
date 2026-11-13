@@ -18,9 +18,9 @@ test('a clean consumer can install the tarball, load the DSH plugin and invoke t
   const {stdout} = await npm(root, 'pack', '--json', '--pack-destination', temp);
   const [packed] = JSON.parse(stdout);
   const files = packed.files.map(file => file.path);
-  const allowed = /^(src\/[^/]+\.(?:js|d\.ts)|package\.json|README\.md|LICENSE|config\.example\.json|cordis\.patch\.yml)$/;
+  const allowed = /^(src\/[^/]+\.(?:js|d\.ts)|src\/character\.webp|package\.json|README\.md|LICENSE|config\.example\.json|cordis\.patch\.yml)$/;
   assert.deepEqual(files.filter(path => !allowed.test(path)), []);
-  for (const file of ['cordis.patch.yml', 'config.example.json', 'README.md', 'LICENSE']) {
+  for (const file of ['cordis.patch.yml', 'config.example.json', 'README.md', 'LICENSE', 'src/character.webp']) {
     assert.ok(files.includes(file), `Tarball missing ${file}`);
   }
 

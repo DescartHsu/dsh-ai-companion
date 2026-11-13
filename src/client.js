@@ -65,6 +65,20 @@ window.__ModuleLoader__.load({
       .ac-qq summary { cursor:pointer; } .ac-scan-panel { display:grid; justify-items:center; gap:12px; text-align:center; }
       .ac-scan-panel img { max-width:100%; height:auto; border:1px solid var(--ac-line); border-radius:10px; }
       .ac-qq [role=alert] { border-inline-start:3px solid #d67e3b; padding:8px 12px; background:var(--ac-surface); }
+      .ac-profile { display:grid; grid-template-columns:minmax(0,.9fr) minmax(0,1fr); align-items:center;
+        gap:clamp(18px,3vw,34px); padding:14px; border-radius:20px; border:1px solid var(--ac-line); background:var(--ac-surface); }
+      .ac-profile img { display:block; width:100%; height:auto; aspect-ratio:4/5; object-fit:contain; border-radius:13px; background:#8caaa5; }
+      .ac-profile-info { min-width:0; padding:8px 12px 8px 0; }
+      .ac-profile-info h3 { margin:0 0 18px; font-size:clamp(22px,3vw,32px); overflow-wrap:anywhere; }
+      .ac-metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:0; }
+      .ac-metrics > div { border:1px solid var(--ac-line); border-radius:12px; padding:12px; }
+      .ac-metrics dd { margin:8px 0 0; font-size:22px; font-variant-numeric:tabular-nums; }
+      .ac-metrics dd span { white-space:nowrap; }
+      @container (max-width:560px) {
+        .ac-profile { grid-template-columns:minmax(0,1fr); gap:8px; }
+        .ac-profile img { width:auto; max-width:100%; height:auto; max-height:320px; margin:auto; }
+        .ac-profile-info { padding:6px; }
+      }
       @container (max-width:480px) {
         .ac-fields,.ac-manual { grid-template-columns:minmax(0,1fr); }
         .ac-card,.ac-hero { padding:16px; } .ac-disconnect { margin-inline-start:0; }
@@ -277,16 +291,17 @@ window.__ModuleLoader__.load({
         error && h('p', {role: 'alert'}, error),
         !data && !error && h('p', {role: 'status', style: secondary}, '正在读取角色状态…'),
         tab === 'QQ Bot' && data && (data.qq ? h(QQPanel, {qq: data.qq, refresh, pickDirectory}) : h('p', null, '需要 DSH 主人权限才能管理 QQ Bot。')),
-        tab === '角色状态' && data && h(React.Fragment, null,
-          h('h3', {style: {fontSize: 16, marginTop: 28}}, data.name),
+        tab === '角色状态' && data && h('div', {className: 'ac-profile'},
+          h('img', {src: '/api/ai-companion/character.webp', alt: data.name + '的 3D 风格全身立绘', width:800, height:1000}),
+          h('div', {className: 'ac-profile-info'},
+          h('h3', null, data.name),
           error && h('p', {style: secondary}, '以下显示上次读取的状态'),
-          h('dl', {style: {display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12}},
-            ...metrics.map(([label, value, unit]) => h('div', {key: label,
-              style: {padding: 16, borderRadius: 12, border: '1px solid var(--dsw-alias-border-l2, #8884)'}},
+          h('dl', {className: 'ac-metrics'},
+            ...metrics.map(([label, value, unit]) => h('div', {key: label},
               h('dt', {style: secondary}, label),
-              h('dd', {style: {margin: '12px 0 0', fontSize: 24, fontVariantNumeric: 'tabular-nums'}},
+              h('dd', null,
                 value, h('span', {style: {...secondary, marginLeft: 6}}, unit))))),
-          h('p', {style: secondary}, '数值由角色规则模拟，每 5 秒自动刷新。')));
+          h('p', {style: secondary}, '数值由角色规则模拟，每 5 秒自动刷新。'))));
     }
     function apply(ctx) {
       ctx.slots.inject('settings.section', () => ctx.slots.register({
