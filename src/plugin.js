@@ -10,7 +10,7 @@ export async function apply(ctx, config = {}) {
   const runtime = await startRuntime(path);
   {
     try {
-      if (ctx.inject) registerSettings(ctx, runtime.engine);
+      if (ctx.inject) registerSettings(ctx, runtime.engine, runtime.qq);
       ctx.tools.register({
         name:'companion_chat', description:'与 AI伙伴聊天。仅在用户要求时调用；返回角色原话。',
         parameters:{type:'object',properties:{text:{type:'string',minLength:1,maxLength:8000}},required:['text'],additionalProperties:false},

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import React, {act} from 'react';
@@ -37,6 +38,33 @@ test('settings status enforces host access and returns only name and simulated s
   assert.ok(released);
 });
 
+test('desktop QQ settings accept only owner JSON actions and hide pairing details from other peers', async () => {
+  const routes = new Map();
+  const updates = [];
+  let kind = 'guest';
+  registerSettings({inject(_deps, apply) {apply({
+    connection: {requestRejection: () => undefined, admit: () => ({peer: {principal: {kind}}})},
+    effect: fn => fn(), webServer: {register: route => routes.set(route.path, route)}
+  });}}, {config: {character: {name: '澜'}}, snapshot: () => ({})}, {
+    status: () => ({pairingCode: 'owner-only'}), update: async input => {updates.push(input); return {mode: 'official'};}
+  });
+  const res = {writeHead(code) {this.code = code;}, end(body) {this.body = JSON.parse(body);}};
+  const post = async (body, type = 'application/json') => {
+    const req = Object.assign(Readable.from([body]), {method: 'POST', headers: {'content-type': type}});
+    await routes.get('/api/ai-companion/qq').handler(req, res);
+    return res.code;
+  };
+  routes.get('/api/ai-companion/status').handler({method: 'GET'}, res);
+  assert.equal(res.body.qq, undefined);
+  assert.equal(await post('{}'), 403);
+  kind = 'owner';
+  assert.equal(await post('{}', 'text/plain'), 415);
+  assert.equal(await post('invalid'), 400);
+  assert.equal(await post('x'.repeat(9000)), 413);
+  assert.equal(await post('{"action":"disconnect"}'), 200);
+  assert.deepEqual(updates, [{action: 'disconnect'}]);
+});
+
 test('settings navigation mounts a live state page with refresh, error feedback and cleanup', async () => {
   let module;
   const dom = new JSDOM('<div id="root"></div>', {url: 'http://localhost'});
@@ -49,17 +77,24 @@ test('settings navigation mounts a live state page with refresh, error feedback 
   let calls = 0;
   let fail = false;
   let signal;
+  const actions = [];
   const sandbox = {
     window: {__ModuleLoader__: {load(value) { module = value.factory(() => React); }}},
     AbortController, AbortSignal,
     setInterval(callback) { timers.add(callback); return callback; },
     clearInterval(callback) { timers.delete(callback); },
     async fetch(path, options) {
+      if (path === '/api/ai-companion/qq') {
+        actions.push(JSON.parse(options.body));
+        return {ok: true, json: async () => ({})};
+      }
       assert.equal(path, '/api/ai-companion/status');
       signal = options.signal;
       calls++;
       return {ok: !fail, json: async () => ({
-        name: '澜', state: {mood: 0, energy: 81.3, trust: 0, bpm: 73}
+        name: '澜', state: {mood: 0, energy: 81.3, trust: 0, bpm: 73},
+        qq: {mode: 'official', appId: '123', hasSecret: true, allowedUsers: [], connection: 'connected',
+          pairingCode: 'test-code', pairedOpenId: 'visitor'}
       })};
     }
   };
@@ -76,9 +111,22 @@ test('settings navigation mounts a live state page with refresh, error feedback 
   try {
     await act(async () => root.render(React.createElement(Page)));
     const text = dom.window.document.body.textContent;
+    assert.ok(text.includes('QQ Bot 接入'));
+    const secret = dom.window.document.querySelector('input[type=password]');
+    assert.equal(secret.value, '');
+    assert.equal(secret.required, false);
+    assert.ok(text.includes('/pair test-code'));
     for (const label of ['澜', '心情', '精力', '81.3', '信任度', '模拟心率', '73']) assert.ok(text.includes(label));
     await act(async () => dom.window.document.querySelector('button').click());
     assert.equal(calls, 2);
+    await act(async () => dom.window.document.querySelector('form').dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true})));
+    await act(async () => dom.window.document.querySelector('input[type=checkbox]').click());
+    const authorize = [...dom.window.document.querySelectorAll('button')].find(el => el.textContent === '授权此账号');
+    await act(async () => authorize.click());
+    assert.deepEqual(actions, [
+      {action: 'connect', appId: '123', appSecret: ''},
+      {action: 'authorize', openId: 'visitor', shareOwner: true}
+    ]);
     fail = true;
     await act(async () => { for (const update of timers) await update(); });
     assert.match(dom.window.document.querySelector('[role="alert"]').textContent, /无法读取/);

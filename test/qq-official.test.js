@@ -9,6 +9,7 @@ import test from 'node:test';
 import { WebSocketServer } from 'ws';
 import { QQBot } from '@tencent-connect/qqbot-nodejs';
 import { startOfficialQQ } from '../src/qq-official.js';
+import { createQQSettings, managedQQ } from '../src/qq-settings.js';
 import { startServer } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
 
@@ -20,7 +21,7 @@ test('QQ configuration accepts pairing without an allowlist entry and validates 
   const envKey = 'COMPANION_TEST_QQ_CONFIG_' + process.pid;
   process.env[envKey] = 'isolated-test-token-0123456789';
   t.after(() => { delete process.env[envKey]; });
-  const config = {...example, tokenEnv: envKey};
+  const config = {...example, dataDir: dir, tokenEnv: envKey};
   async function check(qq) {
     await writeFile(path, JSON.stringify({...config, qq}));
     return loadConfig(path);
@@ -77,8 +78,15 @@ test('official SDK connects, replies only to allowed C2C text and resumes after 
     ownerOpenId: 'owner-openid', allowedUsers: ['owner-openid', 'friend']};
   const turns = [];
   const engine = {config: {ownerId: 'owner'}, async chat(id, text) { turns.push({id, text}); return {reply: '回信'}; }};
-  const official = startOfficialQQ(qq, engine, options => new QQBot({...options, appSecret: 'local-secret',
-    baseUrl: base, tokenBaseUrl: base, reconnect: {delays: [20]}}));
+  const dir = await mkdtemp(join(tmpdir(), 'qq-settings-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const config = {qq: {...qq, enabled: false}, dataDir: dir, ownerId: 'owner'};
+  const official = createQQSettings(config, engine, (settings, activeEngine) =>
+    startOfficialQQ(settings, activeEngine, options => new QQBot({...options,
+      baseUrl: base, tokenBaseUrl: base, reconnect: {delays: [20]}})));
+  assert.equal(official.status().mode, 'disabled');
+  await official.update({action: 'connect', appId: qq.appId, appSecret: 'local-secret'});
+  assert.ok(!JSON.stringify(official.status()).includes('local-secret'));
   const local = await startServer({qq, port: 0, token: 'local-api-token'}, engine, official);
   t.after(async () => {
     await official.close();
@@ -111,6 +119,18 @@ test('official SDK connects, replies only to allowed C2C text and resumes after 
   const status = await (await fetch(statusUrl, {headers: {Authorization: 'Bearer local-api-token'}})).json();
   assert.equal(status.pairedOpenId, 'visitor');
   assert.notEqual(status.pairingCode, pairingCode);
+  await assert.rejects(official.update({action: 'authorize', openId: 'wrong'}), /配对/);
+  await official.update({action: 'authorize', openId: 'visitor', shareOwner: true});
+  assert.equal((await managedQQ(dir)).ownerOpenId, 'visitor');
+  const configFile = join(dir, 'config.json');
+  const restartConfig = JSON.parse(await readFile(new URL('../config.example.json', import.meta.url)));
+  const envKey = 'COMPANION_RESTART_TEST_TOKEN_' + process.pid;
+  process.env[envKey] = 'local-test-token-0123456789';
+  t.after(() => { delete process.env[envKey]; });
+  await writeFile(configFile, JSON.stringify({...restartConfig, dataDir: dir, tokenEnv: envKey}));
+  const restored = await loadConfig(configFile);
+  assert.equal(restored.qq.appSecret, 'local-secret');
+  assert.equal(restored.qq.ownerOpenId, 'visitor');
   socket.terminate();
   await until(() => opcodes.includes(6) && official.status().connection === 'connected');
   dispatch('owner-openid', '4');
@@ -119,5 +139,12 @@ test('official SDK connects, replies only to allowed C2C text and resumes after 
   assert.equal(turns.length, 2);
   assert.match(turns[1].id, /^qqbot:[a-f0-9]{64}$/);
   assert.equal(replies[1].path, '/v2/users/friend/messages');
+  dispatch('visitor', '6');
+  await until(() => replies.length === 3);
+  assert.equal(turns[2].id, 'owner');
+  await official.update({action: 'disconnect'});
+  assert.equal(official.status().mode, 'disabled');
+  assert.equal((await managedQQ(dir)).enabled, false);
+  assert.equal((await loadConfig(configFile)).qq.enabled, false);
   assert.ok(requests.some(req => req.path === '/gateway' && req.authorization === 'QQBot local-token'));
 });

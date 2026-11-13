@@ -4,7 +4,7 @@ import { QQBot } from '@tencent-connect/qqbot-nodejs';
 export function startOfficialQQ(config, engine, createBot = options => new QQBot(options)) {
   const bot = createBot({
     appId: config.appId,
-    appSecret: process.env[config.appSecretEnv],
+    appSecret: config.appSecret || process.env[config.appSecretEnv],
     transport: 'websocket',
     intents: 1 << 25, // QQ groups and C2C share one gateway intent.
     markdownSupport: false

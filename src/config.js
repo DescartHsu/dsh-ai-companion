@@ -2,6 +2,7 @@ import { access, link, mkdir, readFile, unlink, writeFile } from 'node:fs/promis
 import { randomBytes, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { managedQQ } from './qq-settings.js';
 
 // Publish the complete file atomically. Concurrent starts must keep the first
 // token, and subsequent starts must preserve edits to the configuration.
@@ -42,9 +43,10 @@ export async function loadConfig(path) {
   c.token = process.env[c.tokenEnv];
   if (!c.token && c.tokenFile) c.token = (await readFile(resolve(dirname(path), c.tokenFile), 'utf8')).trim();
   if (!c.token || c.token.length < 24) throw new Error('Set a local API token of at least 24 characters');
+  if (!(c.qq?.enabled && c.qq.mode !== 'official')) c.qq = await managedQQ(c.dataDir) ?? c.qq;
   if (c.qq?.enabled && c.qq.mode === 'official') {
     const q = c.qq;
-    if (typeof q.appId !== 'string' || !/^\d+$/.test(q.appId) || !process.env[q.appSecretEnv]) {
+    if (typeof q.appId !== 'string' || !/^\d+$/.test(q.appId) || !(q.appSecret || process.env[q.appSecretEnv])) {
       throw new Error('Official QQ requires a numeric appId string and the configured AppSecret environment variable');
     }
     if (!Array.isArray(q.allowedUsers) || !q.allowedUsers.every(id => typeof id === 'string' && /^[\w-]{1,128}$/.test(id))) {
