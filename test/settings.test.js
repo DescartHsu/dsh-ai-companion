@@ -70,7 +70,7 @@ test('settings navigation mounts a live state page with refresh, error feedback 
     inject(slot, callback) {assert.equal(slot, 'settings.section'); callback();},
     register(options, component) {registration = options; Page = component;}
   }});
-  assert.equal(registration.label(), 'AI 伴侣');
+  assert.equal(registration.label(), 'AI伙伴');
   assert.equal(registration.name, 'settings.section');
   const root = createRoot(dom.window.document.getElementById('root'));
   try {

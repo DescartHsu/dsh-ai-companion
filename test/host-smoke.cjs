@@ -8,7 +8,8 @@ async function main() {
   const root = process.env.DSH_SDK_ROOT;
   if (!root) { console.log('Host smoke skipped: DSH_SDK_ROOT not set'); return; }
   const {Context} = require(path.join(root,'cordis'));
-  const {ToolsService} = require(path.join(root,'dsh-tools'));
+  const toolsModule = require(path.join(root,'dsh-tools'));
+  const ToolsService = toolsModule.ToolsService ?? toolsModule.ToolRuntime;
   const {Loader} = require(path.join(root,'cordis-plugin-loader'));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'companion-host-'));
   const configPath = path.join(dir,'config.json');
@@ -30,7 +31,9 @@ async function main() {
     const plugin = Loader.prototype.unwrapExports(require('../src/plugin.js'));
     const fiber = ctx.plugin(plugin,{configPath});
     await fiber.await();
-    assert.equal([...ctx.tools.definitions()].length,2);
+    const names = ['companion_state','companion_chat','companion_memories','companion_remember','companion_forget'];
+    if (ctx.tools.definitions) assert.equal([...ctx.tools.definitions()].length,names.length);
+    else for (const name of names) assert.ok(ctx.tools.get(name), name);
     assert.ok(fs.existsSync(path.join(dir,'engine.lock')));
     assert.equal(statusRoute.path, '/api/ai-companion/status');
     let status;

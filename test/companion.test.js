@@ -25,6 +25,22 @@ test('memory survives restart; identities stay isolated; deletion persists', asy
   await engine.stop(); const next = await new Companion(config,{complete:async()=> 'ok'}).start();
   try { assert.equal(next.user('owner').memories[0].text,'喜欢茶'); assert.equal(next.user('owner').history.length,2); await next.forget('owner',m.id); await next.clear('owner'); assert.equal(JSON.parse(await readFile(next.path)).users.owner,undefined); } finally {await next.stop();}
 });
+test('paginated memories remain isolated and failed writes roll back', async t => {
+  const {engine} = await fixture(t);
+  await engine.remember('qq:42', 'private');
+  for (let i = 0; i < 21; i++) await engine.remember('owner', String(i));
+  const first = await engine.listMemories('owner');
+  assert.equal(first.total, 21);
+  assert.equal(first.nextOffset, 20);
+  assert.equal(first.items[0].text, '20');
+  const last = await engine.listMemories('owner', first.nextOffset);
+  assert.deepEqual(last.items.map(m => m.text), ['0']);
+  assert.equal(last.nextOffset, null);
+  t.mock.method(engine, 'save', async () => { throw new Error('disk full'); });
+  await assert.rejects(engine.remember('owner', 'unsaved'), /disk full/);
+  await assert.rejects(engine.forget('owner', first.items[0].id), /disk full/);
+  assert.deepEqual(await engine.listMemories('owner'), first);
+});
 test('failed model turn does not append history; serial turns see prior response',async t=>{
   let n=0; const lengths=[];
   const {engine}=await fixture(t,{complete:async messages=>{lengths.push(messages.length); if (++n===1) throw new Error('offline');return 'ok';}});
@@ -93,7 +109,12 @@ test('config validation and plugin tools/disposal on a host-shaped context',asyn
   const path=join(config.dataDir,'config.json');await writeFile(path,JSON.stringify(config));await loadConfig(path);
   const tools=[];
   const dispose=await apply({tools:{register:tool=>tools.push(tool)}},{configPath:path});
-  assert.deepEqual(tools.map(x=>x.name),['companion_chat','companion_state']);assert.ok(JSON.parse(await tools[1].execute()).bpm);
+  const byName = new Map(tools.map(tool => [tool.name,tool.execute]));
+  assert.ok(JSON.parse(await byName.get('companion_state')()).bpm);
+  const saved = JSON.parse(await byName.get('companion_remember')({text:'喜欢乌龙茶'}));
+  assert.deepEqual(JSON.parse(await byName.get('companion_memories')({})).items,[saved]);
+  assert.equal(await byName.get('companion_forget')({id:saved.id}), '已删除这条记忆。');
+  assert.equal(await byName.get('companion_forget')({id:saved.id}), '未找到这条记忆。');
   await dispose();await assert.rejects(readFile(join(config.dataDir,'engine.lock')),{code:'ENOENT'});
   await writeFile(path,JSON.stringify({...config,llm:{...config.llm,baseUrl:'http://remote.invalid'}}));await assert.rejects(loadConfig(path),/HTTPS/);
 });

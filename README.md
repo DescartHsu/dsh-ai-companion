@@ -1,11 +1,10 @@
-# DSH AI Companion V0.1
+# AI伙伴（DSH AI Companion）
 
 原生 Cordis 插件 + 共用角色引擎。原创实现，仅参考 Constellation 的本地持久记忆、连续角色状态方向，没有复制其代码、提示词或素材。角色心跳与情绪都是数值模拟。
 
 ## 验证状态（2026-11-13）
 
-- 本机 `dsh --version` 实际为 **0.2.2-rc.1**，不是目标 0.2.1。应用内置 `@deepseek-ai/cordis` 为 4.1.0。
-- 使用应用实际内置 Cordis、ToolsService 做隔离宿主测试：加载、两个工具注册、卸载释放文件锁通过。systemPrompt 依赖使用最小桩，不启动正在运行的桌面。
+- 0.1.4 开发版在官方 `0.2.1-rc.5` 工具服务、Cordis 4.0.5 和 Loader 1.0.6 上验证了五个工具的注册、状态读取和卸载。系统提示与桌面 HTTP 服务使用测试替身。接口可对照 [上游工具插件源码](https://github.com/deepseek-ai/deepseek-harness/blob/b830ec950faba0a46dda564be3e2d854afed94f1/packages/todo/tool-todo/src/index.ts)。
 - Node 自动化测试覆盖模型协议、HTTP 服务、QQ 鉴权及去重、用户隔离、持久化恢复、并发和生命周期。
 - **尚未验证**：干净的 DSH 0.2.1 安装、运行中桌面插件管理界面、真实模型网络请求、真实 QQ Bot 收发。未修改或重启现有 DSH 桌面。
 - 不接管 DSH 默认对话，不假设内部模型/界面 API。DSH 通过 `companion_chat`、`companion_state` 调用角色。
@@ -18,7 +17,7 @@
 4. 每个身份独立保存最近 40 条对话、最多 500 条显式记忆；提示中使用最近 20 条对话和最近 20 条记忆。明确添加/删除记忆，不自动提取长期事实。原子文件替换、单进程数据锁。
 5. QQ 支持腾讯官方机器人 WebSocket 和已有 OneBot 11 HTTP 服务，两种通道都按白名单处理私聊文字。
 6. 仅监听 127.0.0.1 的带令牌管理 API；预留 Live2D、主动聊天、语音、生图和视频的类型契约。
-7. DSH 设置左侧的「AI 伴侣」页面显示角色心情、精力、信任度和模拟心率，每 5 秒自动刷新，也可点击「刷新」手动读取。
+7. DSH 设置左侧的「AI伙伴」页面显示角色心情、精力、信任度和模拟心率，每 5 秒自动刷新，也可点击「刷新」手动读取。
 
 ## 先独立运行
 
@@ -49,7 +48,7 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-从 npm 安装或升级：
+从 npm 安装已发布的 0.1.3；体验本文的 0.1.4 开发版请使用下方压缩包安装命令。
 
 ```powershell
 dsh plugin --profile desktop add dsh-ai-companion@0.1.3
@@ -59,13 +58,13 @@ dsh plugin --profile desktop add dsh-ai-companion@0.1.3
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add "./dsh-ai-companion-0.1.3.tgz"
+dsh plugin --profile desktop add "./dsh-ai-companion-0.1.4.tgz"
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
 2. 首次启用会在 `~/.dsh/ai-companion/` 创建 `config.json` 和随机管理令牌 `api.token`，可直接使用 `companion_state`。如需聊天，在该配置中填写 `llm.baseUrl`、`llm.model`，并为启动 DSH 的进程设置 `COMPANION_LLM_KEY`。如需调用本机管理 API，可在 PowerShell 中运行 `$env:COMPANION_API_TOKEN = (Get-Content -Raw "$HOME/.dsh/ai-companion/api.token").Trim()`。自定义配置仍按 `configPath`、`COMPANION_CONFIG` 的顺序优先使用。
 3. 重新启动 DSH，使新环境和插件生效。插件依赖真实的 `tools` 服务。如果启动失败会明确报错，不伪造工具或悄悄退化。
-4. 打开 DSH 设置，在左侧选择「AI 伴侣」查看状态。也可在聊天中请求：“调用 companion_state 查看澜的状态”，或“调用 companion_chat，把‘你好’交给澜，并展示她的原话”。是否调用仍由宿主模型决定。
+4. 打开 DSH 设置，在左侧选择「AI伙伴」查看状态。也可在聊天中请求：“调用 companion_state 查看澜的状态”，或“调用 companion_chat，把‘你好’交给澜，并展示她的原话”。是否调用仍由宿主模型决定。
 5. 卸载：从 bundles 数组去掉本插件，再运行 `dsh plugin --profile desktop remove dsh-ai-companion` 并重启。数据独立保存，不随包卸载删除。
 
 默认数据位置 `%USERPROFILE%\.dsh\ai-companion\state.json`。先备份再修改；不要并发手工编辑。异常退出可能留下 `engine.lock`，先确认没有实例使用该目录，再手工删除锁。损坏 JSON 会拒绝启动，不自动覆盖。
@@ -103,6 +102,10 @@ $status.connection
 5. 只在收到合法私聊后调用 `send_private_msg`。默认无主动发送、重试或广播。
 
 去重只保存在进程内 10 分钟；重启后可能重复处理。发送失败不会自动重发，避免重复消息；模型回复可能已经保存但未送达 QQ。此版本不保证跨进程 exactly-once。
+
+## 在 DSH 对话中管理长期记忆
+
+可以说「请 AI伙伴记住，我喜欢乌龙茶」「列出 AI伙伴记住的事」或「让 AI伙伴忘记我喜欢乌龙茶这条记忆」。三个工具分别是 `companion_remember`、`companion_memories`、`companion_forget`。列表每次显示最多 20 条，提供下一页的偏移量。删除使用记忆 ID。它们处理桌面主人的显式记忆，QQ 用户按绑定身份共享或隔离。记忆操作本身无需配置角色模型。删除单条记忆后，旧对话仍可含有原文。
 
 ## 本机管理 API
 

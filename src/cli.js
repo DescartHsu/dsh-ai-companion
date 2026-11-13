@@ -7,7 +7,7 @@ else if (!path) { console.error(usage); process.exitCode = 1; }
 else {
   try {
     const runtime = await startRuntime(path);
-    console.log(`DSH AI Companion: http://127.0.0.1:${runtime.server.port}`);
+    console.log(`AI伙伴: http://127.0.0.1:${runtime.server.port}`);
     let closing = false;
     const stop = async () => { if (closing) return; closing = true; await runtime.close(); };
     process.once('SIGINT',stop); process.once('SIGTERM',stop);

@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
             const next = await response.json();
             if (!controller.signal.aborted) { setData(next); setError(''); }
           } catch {
-            if (!controller.signal.aborted) setError('无法读取角色状态，请确认 AI 伴侣插件已启用后重试。');
+            if (!controller.signal.aborted) setError('无法读取角色状态，请确认 AI伙伴插件已启用后重试。');
           } finally {
             pending = false;
             if (!controller.signal.aborted) setBusy(false);
@@ -44,7 +44,7 @@ window.__ModuleLoader__.load({
       ] : [];
       return h('section', {style: {padding: 24, maxWidth: 760, color: 'inherit'}},
         h('div', {style: {display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16}},
-          h('h2', {style: {fontSize: 20, margin: 0}}, 'AI 伴侣'),
+          h('h2', {style: {fontSize: 20, margin: 0}}, 'AI伙伴'),
           h('button', {type: 'button', disabled: busy, onClick: refresh,
             style: {padding: '6px 14px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l2, #8886)',
               background: 'transparent', color: 'inherit', cursor: 'pointer'}}, busy ? '刷新中…' : '刷新')),
@@ -63,7 +63,7 @@ window.__ModuleLoader__.load({
     }
     function apply(ctx) {
       ctx.slots.inject('settings.section', () => ctx.slots.register({
-        name: 'settings.section', id: 'ai-companion', order: 80, label: () => 'AI 伴侣'
+        name: 'settings.section', id: 'ai-companion', order: 80, label: () => 'AI伙伴'
       }, StatusPage));
     }
     return {inject: ['slots'], apply};

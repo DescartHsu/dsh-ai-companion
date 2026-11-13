@@ -1,5 +1,11 @@
 # 接口与验证记录
 
+## AI伙伴 0.1.4 开发验证
+
+对照官方标签 `dsh-v0.2.1-rc.5` 的工具插件和设置页。在临时目录安装该标签对应的 `@deepseek-ai/dsh-tools@0.2.1-rc.5`、Cordis 4.0.5、Loader 1.0.6，将 `DSH_SDK_ROOT` 指向该目录的 `node_modules/@deepseek-ai`，执行 `node test/host-smoke.cjs`。实际 Loader 选取默认导出后，Cordis 成功注册五个工具，测试读取了角色状态，卸载后状态路由和数据锁均已释放。系统提示、HTTP 注册和连接鉴权使用测试替身。完整桌面、真实模型与 QQ 账号收发仍待联调。[上游工具注册](https://github.com/deepseek-ai/deepseek-harness/blob/b830ec950faba0a46dda564be3e2d854afed94f1/packages/todo/tool-todo/src/index.ts) · [设置导航接口](https://github.com/deepseek-ai/deepseek-harness/blob/b830ec950faba0a46dda564be3e2d854afed94f1/packages/client/ui-settings-general/src/client/index.ts)
+
+## 初始 0.1.0 记录
+
 日期：2026-11-13。目标 DSH 0.2.1；本机 CLI 实际返回 0.2.2-rc.1，未把它等同于 0.2.1。
 
 ## 本机证据

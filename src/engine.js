@@ -36,6 +36,12 @@ export class Companion extends EventEmitter {
   }
   async save() { const tmp = this.path + '.tmp'; await writeFile(tmp, JSON.stringify(this.data, null, 2), {mode: 0o600}); await rename(tmp, this.path); }
   snapshot() { return structuredClone(this.data.state); }
+  listMemories(id, offset = 0) { return this.run(() => {
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid memory offset');
+    const {memories} = this.user(id);
+    const items = structuredClone(memories.slice().reverse().slice(offset, offset + 20));
+    return {items, total: memories.length, nextOffset: offset + items.length < memories.length ? offset + items.length : null};
+  }); }
   async tick(now = Date.now()) {
     const s = this.data.state, minutes = clamp((now - s.lastTick) / 60000, 0, 1440);
     s.mood *= Math.exp(-minutes / 30); s.energy = clamp(s.energy + minutes * .2, 0, 100);
@@ -60,9 +66,17 @@ export class Companion extends EventEmitter {
   remember(id, text) { return this.run(async () => {
     if (typeof text !== 'string' || !text.trim() || text.length > 1000) throw new Error('Memory must contain 1–1000 characters');
     const u = this.user(id); if (u.memories.length >= 500) throw new Error('Memory full; delete an item first');
-    const memory = {id:randomUUID(), text, createdAt:new Date().toISOString()}; u.memories.push(memory); await this.save(); return memory;
+    const memory = {id:randomUUID(), text, createdAt:new Date().toISOString()}; u.memories.push(memory);
+    try { await this.save(); } catch (error) { u.memories.pop(); throw error; }
+    return memory;
   }); }
-  forget(id, memoryId) { return this.run(async () => { const u = this.user(id); u.memories = u.memories.filter(m => m.id !== memoryId); await this.save(); }); }
+  forget(id, memoryId) { return this.run(async () => {
+    const u = this.user(id), previous = u.memories;
+    u.memories = previous.filter(m => m.id !== memoryId);
+    if (u.memories.length === previous.length) return false;
+    try { await this.save(); } catch (error) { u.memories = previous; throw error; }
+    return true;
+  }); }
   clear(id) { return this.run(async () => { this.user(id); delete this.data.users[id]; await this.save(); }); }
   async stop() { if (this.closed) return; this.closed = true; clearInterval(this.timer); this.abort.abort(); await this.queue; await this.lock?.close(); if (this.lock) await unlink(this.lockPath); }
 }

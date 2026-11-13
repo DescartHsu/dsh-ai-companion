@@ -88,7 +88,7 @@ test('a clean consumer can install the tarball, load the DSH plugin and invoke t
     const registered = new Map();
     const dispose = await apply({tools: {register(tool) { registered.set(tool.name, tool); }}}, {configPath: 'config.json'});
     try {
-      assert.deepEqual([...registered.keys()].sort(), ['companion_chat', 'companion_state']);
+      assert.deepEqual([...registered.keys()].sort(), ['companion_chat', 'companion_forget', 'companion_memories', 'companion_remember', 'companion_state']);
       assert.ok(JSON.parse(await registered.get('companion_state').execute()).bpm > 0);
     } finally {
       await dispose();
@@ -111,7 +111,7 @@ test('a clean consumer can install the tarball, load the DSH plugin and invoke t
       once(lines, 'line', {signal: AbortSignal.timeout(10000)}),
       exit.then(([code]) => { throw new Error(`CLI exited before startup (code ${code})`); })
     ]);
-    const address = /^DSH AI Companion: (http:\/\/127\.0\.0\.1:\d+)$/.exec(line);
+    const address = /^AI伙伴: (http:\/\/127\.0\.0\.1:\d+)$/.exec(line);
     assert.ok(address, line);
     const response = await fetch(address[1] + '/state', {
       headers: {Authorization: `Bearer ${token}`}, signal: AbortSignal.timeout(5000)
