@@ -85,6 +85,10 @@ test('official SDK connects, replies only to allowed C2C text and resumes after 
     if (req.url === '/app/getAppAccessToken') return res.end(JSON.stringify({access_token: 'local-token', expires_in: 3600}));
     if (req.url === '/gateway') return res.end(JSON.stringify({url: 'ws://127.0.0.1:' + http.address().port}));
     replies.push({path: req.url, body: JSON.parse(raw)});
+    if (replies.at(-1).body.msg_id === '11') {
+      res.statusCode = 403;
+      return res.end(JSON.stringify({code:123456, message:'private-send-detail'}));
+    }
     res.end(JSON.stringify({id: 'response-id'}));
   });
   const gateway = new WebSocketServer({server: http});
@@ -187,6 +191,28 @@ test('official SDK connects, replies only to allowed C2C text and resumes after 
   dispatch('visitor', '7');
   await until(() => replies.length === 4);
   assert.equal(replies[3].body.content, '来自选定模型');
+  dispatch('visitor', '8', {content:'/ping'});
+  await until(() => official.status().lastMessage?.status === '已发回 QQ' && replies.length === 5);
+  assert.equal(replies[4].body.msg_id, '8');
+  assert.equal(replies[4].body.content, 'QQ 收发正常。');
+  const turnCount = turns.length;
+  engine.harnessRouting.conversation = () => { throw new Error('private-provider-detail'); };
+  dispatch('visitor', '9');
+  dispatch('visitor', '9');
+  await until(() => official.status().lastMessage.status === '已将失败提示发回 QQ');
+  assert.equal(replies.length, 6);
+  assert.equal(replies[5].body.msg_id, '9');
+  assert.match(official.status().lastError, /DSH/);
+  assert.equal(official.status().connection, 'connected');
+  assert.ok(!JSON.stringify([official.status(), replies[5]]).includes('private-provider-detail'));
+  dispatch('outsider', '10', {content:'/ping'});
+  await until(() => official.status().lastMessage.status.includes('尚未授权'));
+  assert.equal(replies.length, 6);
+  assert.equal(turns.length, turnCount);
+  dispatch('visitor', '11', {content:'/ping'});
+  await until(() => official.status().lastMessage.status === '发回 QQ 失败');
+  assert.match(official.status().lastError, /HTTP 403.*123456/);
+  assert.ok(!JSON.stringify(official.status()).includes('private-send-detail'));
   await official.update({action: 'disconnect'});
   assert.equal(official.status().mode, 'disabled');
   assert.equal((await managedQQ(dir)).enabled, false);

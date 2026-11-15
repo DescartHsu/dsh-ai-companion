@@ -2,6 +2,85 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 
+// Only fixed diagnostic text may cross the host boundary into QQ settings.
+export class QQSessionError extends Error {}
+
+const companionTools = ['companion_chat', 'companion_state', 'companion_memories', 'companion_remember', 'companion_forget'];
+
+function abortable(work, signal) {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, {once: true});
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+function turnText(events, turn) {
+  const reason = events.find(e => e.type === 'turn/end' && e.data.turn === turn)?.data.reason;
+  if (reason?.kind === 'blocked') throw new QQSessionError('DSH 会话被阻止，请打开工作区查看提示。');
+  if (reason?.kind === 'error') {
+    const status = reason.error?.status;
+    const detail = Number.isInteger(status) && status >= 400 && status < 600 ? '（HTTP ' + status + '）' : '';
+    throw new QQSessionError('DSH 会话执行失败' + detail + '，请在工作区查看本轮错误。');
+  }
+  if (!['completed', 'max-tokens'].includes(reason?.kind)) throw new QQSessionError('DSH 本轮会话未完成，请在工作区查看记录。');
+  const answer = events.findLast(e => e.type === 'assistant/message' && e.data.turn === turn);
+  const text = answer?.data.message.content.filter(block => block.type === 'text').map(block => block.text).join('');
+  if (!text?.trim()) throw new QQSessionError('本轮 DSH 没有返回可发送的文字。');
+  return reason.kind === 'max-tokens' ? text + '\n（已达到本轮输出上限）' : text;
+}
+
+async function runTurn(ctx, agent, handle, messages, signal, route, presets) {
+  // Start the temporary persona and tool restrictions at an idle boundary.
+  while (agent.status !== 'idle') await abortable(agent.whenIdle(), signal);
+  signal.throwIfAborted();
+  if (!handle) {
+    const selection = agent.model?.current() ?? agent.options;
+    const mounted = presets?.presetForSession ? presets.presetForSession(agent.session) : agent.session.header.agentPreset;
+    if (selection.provider !== route.provider || selection.model !== route.model || (mounted || undefined) !== route.preset) {
+      throw new QQSessionError('桌面会话的模型或预设与 QQ 设置不一致，请核对会话设置。');
+    }
+  }
+  const offset = agent.session.seq;
+  const id = randomUUID();
+  const remove = [];
+  const finished = Promise.withResolvers();
+  let turn;
+  const otherTurns = new Set();
+  const cleanup = () => { while (remove.length) remove.pop()(); };
+  try {
+    remove.push(agent.ctx.tools.restrict({deny: companionTools}));
+    remove.push(agent.ctx.systemPrompt.section({name: 'ai-companion:persona', order: 50, text: messages[0].content}));
+    remove.push(agent.ctx.on('agent/inbox/claimed', ({message, turn: claimedTurn}) => {
+      if (message.id === id) turn = claimedTurn;
+      else otherTurns.add(claimedTurn);
+    }));
+    remove.push(ctx.on('session/event', (session, event) => {
+      if (session.id === agent.session.id && event.type === 'turn/end' && event.data.turn === turn) {
+        cleanup();
+        finished.resolve();
+      }
+    }));
+    agent.followup({id, role: 'user', source: {kind: 'user'},
+      content: [{type: 'text', text: messages.at(-1).content}]});
+  } catch (error) { cleanup(); throw error; }
+
+  // If a borrowed turn outlives our timeout, leave the restrictions in place
+  // until its turn closes or its driver exits. The desktop owns cancellation.
+  const idle = agent.whenIdle().finally(cleanup);
+  try {
+    await abortable(handle ? idle : Promise.race([finished.promise, idle]), signal);
+    if (otherTurns.has(turn)) throw new QQSessionError('本轮还包含其他输入，回复已留在 DSH 会话中。请重新发送。');
+    return turnText(agent.session.snapshotEvents(offset), turn);
+  } finally {
+    if (signal.aborted) {
+      if (!handle) agent.inbox.remove(id);
+      else agent.cancel({kind: 'user'});
+    }
+  }
+}
+
 export function createHarnessRouting(ctx, config) {
   async function catalog() {
     const groups = await Promise.all(ctx.llm.listProviders().map(async provider => {
@@ -37,48 +116,49 @@ export function createHarnessRouting(ctx, config) {
       const signal = AbortSignal.any([engineSignal, botSignal, AbortSignal.timeout(180_000)]);
       signal.throwIfAborted();
       const workspace = route.workspaceId ? ctx.workspaceRegistry.get(route.workspaceId) : null;
-      if (route.workspaceId && !workspace) throw new Error('所选工作区已移除');
+      if (route.workspaceId && !workspace) throw new QQSessionError('所选工作区已移除，请重新选择工作区。');
       const cwd = workspace?.path ?? join(config.dataDir, 'qq-workspace');
       if (!workspace) await mkdir(cwd, {recursive: true});
       const {provider, model} = route.model ?? ctx.agentDefaultModel.currentSelection();
-      if (!provider || !model) throw new Error('DSH 尚未配置默认模型');
+      if (!provider || !model) throw new QQSessionError('DSH 尚未配置默认模型。');
       const presets = ctx.get('agentPresets');
-      if (route.preset && !presets) throw new Error('DSH 智能体预设不可用');
+      if (route.preset && !presets) throw new QQSessionError('DSH 智能体预设服务不可用。');
       const preset = (await presets?.resolve(route.preset || undefined))?.id;
+      if (route.preset && !preset) throw new QQSessionError('所选智能体预设已不可用，请重新选择预设。');
       const key = JSON.stringify([config.dataDir, appId, sender, workspace?.id, cwd, provider, model, preset]);
       const sessionId = 'qq-companion-' + createHash('sha256').update(key).digest('hex');
       const options = {signal, agentOptions: {provider, model}, async setup(scoped) {
         if (preset) await presets.mount(scoped, preset);
-        scoped.systemPrompt.section({name: 'ai-companion:persona', order: 50, text: messages[0].content});
-        // Re-entering companion tools from its own queued turn could deadlock
-        // or expose the desktop owner's memories to a different QQ sender.
-        scoped.tools.restrict({deny: ['companion_chat','companion_state','companion_memories','companion_remember','companion_forget']});
       }};
-      const stored = await ctx.sessionPersistence.stat(sessionId, {signal});
-      const handle = stored
-        ? await ctx.agents.resume({...options, resumeSessionId: sessionId})
-        : await ctx.agents.create({...options, sessionId, meta: {cwd, ...(preset && {agentPreset:preset})}});
-      const {agent} = handle;
-      const cancel = () => agent.cancel({kind: 'user'});
+      let handle;
+      let agent = ctx.agents.get(sessionId);
+      if (!agent) {
+        try {
+          const stored = await ctx.sessionPersistence.stat(sessionId, {signal});
+          agent = ctx.agents.get(sessionId);
+          if (!agent) {
+            handle = stored
+              ? await ctx.agents.resume({...options, resumeSessionId: sessionId})
+              : await ctx.agents.create({...options, sessionId, meta: {cwd, ...(preset && {agentPreset:preset})}});
+            agent = handle.agent;
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          agent = ctx.agents.get(sessionId);
+          if (!agent) {
+            if (error?.name === 'SessionAlreadyOwnedError') throw new QQSessionError('会话写入权已被占用，当前 DSH 尚无可复用的会话。请稍后重试。');
+            throw new QQSessionError('DSH 无法打开 QQ 会话，请检查工作区和智能体预设。');
+          }
+        }
+      }
       try {
-        if (workspace) await workspace.attachSession(sessionId);
-        signal.addEventListener('abort', cancel, {once: true});
-        signal.throwIfAborted();
-        const offset = agent.session.seq;
-        agent.followup({id: randomUUID(), role: 'user', source: {kind: 'user'},
-          content: [{type: 'text', text: messages.at(-1).content}]});
-        await agent.whenIdle();
-        signal.throwIfAborted();
-        const events = agent.session.snapshotEvents(offset);
-        const end = events.findLast(event => event.type === 'turn/end');
-        if (end?.data.reason.kind !== 'completed') throw new Error('DSH 会话未完成');
-        const answer = events.findLast(event => event.type === 'assistant/message' && event.data.turn === end.data.turn);
-        const text = answer?.data.message.content.filter(block => block.type === 'text').map(block => block.text).join('');
-        if (!text?.trim()) throw new Error('DSH 未返回文字回复');
-        return text;
+        if (workspace) {
+          try { await workspace.attachSession(sessionId); }
+          catch { throw new QQSessionError('QQ 会话未能加入所选工作区，请检查工作区目录是否可访问。'); }
+        }
+        return await runTurn(ctx, agent, handle, messages, signal, {provider, model, preset}, presets);
       } finally {
-        signal.removeEventListener('abort', cancel);
-        await handle.dispose();
+        if (handle) await handle.dispose();
       }
     }};
   }

@@ -204,7 +204,14 @@ window.__ModuleLoader__.load({
                 h('button', {type: 'button', disabled: busy || scanning, 'aria-expanded': manual, onClick: () => setManual(!manual)}, manual ? '收起凭据' : '手动接入'),
                 qq.appId && qq.hasSecret && h('button', {type: 'button', disabled: busy, onClick: () => save({action: 'connect', appId: qq.appId})}, '重新连接'),
                 qq.mode === 'official' && h('button', {type: 'button', className: 'ac-disconnect', disabled: busy, onClick: () => save({action: 'disconnect'})}, '断开连接'))),
-            qq.lastError && h('p', {role: 'alert'}, qq.connection === 'failed' ? '连接失败，请检查 AppID、AppSecret 和开放平台权限。' : 'QQ 消息或网关请求失败，请检查网络及模型配置。'),
+            qq.mode === 'official' && h('section', {className: 'ac-card', 'aria-label': '私聊收发'},
+              h('header', {className: 'ac-section-head'}, h('h3', null, '私聊收发')),
+              h('p', {role: 'status'}, qq.lastMessage
+                ? '最近私聊 · ' + new Date(qq.lastMessage.receivedAt).toLocaleTimeString() + ' · ' + qq.lastMessage.status
+                : '本次连接尚未收到私聊。'),
+              h('p', {className: 'ac-hint'}, '用已授权的 QQ 私聊发送 /ping，机器人会直接回复「QQ 收发正常」。')),
+            qq.gatewayError && h('p', {role: 'alert'}, qq.gatewayError),
+            qq.lastError && qq.lastError !== qq.gatewayError && h('p', {role: 'alert'}, qq.lastError),
             qq.appId && (manual || scanning) && h('p', {className: 'ac-hint'}, '接入其他 AppID 会替换当前机器人，新机器人需要重新配对。'),
             qq.scan && h('div', {className: 'ac-card ac-scan-panel', 'aria-live': 'polite'},
               h('p', null, {loading: '正在获取二维码…', waiting: '用手机 QQ 扫码并在腾讯页面确认绑定。', connecting: '正在连接机器人…', failed: '扫码接入未完成，可重新发起。'}[qq.scan.phase]),

@@ -48,7 +48,7 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-从 npm 安装已发布的 0.1.8；体验本文的 0.1.10 开发版请使用下方压缩包安装命令。
+从 npm 安装已发布的 0.1.8；体验本文的 0.1.11 开发版请使用下方压缩包安装命令。
 
 ```powershell
 dsh plugin --profile desktop add dsh-ai-companion@0.1.8
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add dsh-ai-companion@0.1.8
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add "./dsh-ai-companion-0.1.10.tgz"
+dsh plugin --profile desktop add "./dsh-ai-companion-0.1.11.tgz"
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
@@ -75,7 +75,11 @@ dsh plugin --profile desktop add "./dsh-ai-companion-0.1.10.tgz"
 
 在 **QQ Bot → 会话设置** 中可以选择 DSH 已登记的工作区、模型供应商和模型，或跟随 DSH 当前默认模型。选择其他目录时可以使用宿主目录选择器或输入绝对路径。宿主提供智能体预设时也可选择预设。点击 **保存会话设置** 后从下一条 QQ 消息生效，重启后保留。DSH 模式复用宿主已配置的模型凭据；已有机器人的默认回复方式是 AI伙伴配置文件。
 
+如果显示「已连接」却没有回复，用已授权的 QQ 私聊发送 `/ping`。这个命令直接测试 QQ 收发，无需模型，也不会写入角色记忆。打开 **QQ Bot → 私聊收发** 查看最近私聊的接收时间和处理结果。时间没有更新时，核对正在私聊的机器人、开放平台的私聊权限及沙箱测试账号；显示「账号尚未授权」时，使用页面上的配对码重新配对并授权。收到「QQ 收发正常」后再发一句普通文字，可进一步检查 DSH 会话和模型。
+
 DSH 模式下，白名单账号可与该工作区中的 DSH 智能体交互，工具权限取决于实际宿主和预设。会话按机器人、QQ 用户、工作区、实际模型和预设分别保存。切换回相同设置和账号后会续接原有会话。角色状态及显式记忆仍由 AI伙伴管理。
+
+桌面打开同一条 QQ 会话时，可以继续私聊。插件会等待桌面当前轮次结束，复用已打开的会话，并按 QQ 消息所属轮次取回文字。若桌面追加的输入与 QQ 消息合并到同一轮，该轮结果会留在工作区，QQ 会收到提示。
 
 桌面保存的凭据与授权名单位于数据目录的 `qq-official.private.json`，其中包含本地明文密钥，请勿分享该文件。此文件优先于主配置中的官方 QQ 设置。可在页面断开连接，重启后保留选择。已有 OneBot 11 配置继续由主配置管理。
 
