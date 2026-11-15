@@ -70,6 +70,10 @@ window.__ModuleLoader__.load({
       .ac-profile img { display:block; width:100%; height:auto; aspect-ratio:4/5; object-fit:contain; border-radius:13px; background:#8caaa5; }
       .ac-profile-info { min-width:0; padding:8px 12px 8px 0; }
       .ac-profile-info h3 { margin:0 0 18px; font-size:clamp(22px,3vw,32px); overflow-wrap:anywhere; }
+      .ac-profile-name { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px 12px; margin-bottom:14px; }
+      .ac-profile-name h3 { margin:0; }
+      .ac-profile-name button { background:var(--ac-wash); color:var(--ac-ink); border:1px solid var(--ac-line); border-radius:8px; padding:5px 10px; }
+      .ac-profile-name input { min-width:0; width:100%; }
       .ac-metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:0; }
       .ac-metrics > div { border:1px solid var(--ac-line); border-radius:12px; padding:12px; }
       .ac-metrics dd { margin:8px 0 0; font-size:22px; font-variant-numeric:tabular-nums; }
@@ -102,6 +106,8 @@ window.__ModuleLoader__.load({
       const [model, setModel] = React.useState(encode(qq.harness?.model));
       const [preset, setPreset] = React.useState(qq.harness?.preset || '');
       const [path, setPath] = React.useState('');
+      const [picking, setPicking] = React.useState(false);
+      const [pickerNotice, setPickerNotice] = React.useState('');
       const [catalog, setCatalog] = React.useState(null);
       const [notice, setNotice] = React.useState('');
       const [busy, setBusy] = React.useState(false);
@@ -139,17 +145,25 @@ window.__ModuleLoader__.load({
           h('option', {value: 'companion'}, 'AI伙伴配置文件中的模型'),
           h('option', {value: 'dsh', disabled: !qq.harnessAvailable}, qq.harnessAvailable ? 'DSH 工作区与模型' : 'DSH 会话服务未就绪'))),
         (qq.harnessAvailable || mode === 'dsh') && h(React.Fragment, null,
-          h('label', {className: 'ac-field'}, '工作区', h('select', {value: workspace, onChange: e => {setWorkspace(e.target.value); setMode('dsh');}},
+          h('label', {className: 'ac-field'}, '工作区', h('select', {value: workspace, disabled:picking, onChange: e => {setPickerNotice(''); setWorkspace(e.target.value); setMode('dsh');}},
             h('option', {value: ''}, 'AI伙伴专用目录'),
             workspace && workspace !== '@directory' && !catalog?.workspaces.some(w => w.id === workspace) && h('option', {value: workspace}, '已保存的工作区（列表中未找到）'),
             ...(catalog?.workspaces || []).map(w => h('option', {key: w.id, value: w.id}, w.title + ' · ' + w.path)),
             h('option', {value: '@directory'}, '选择其他目录…'))),
-          workspace === '@directory' && h('label', {className: 'ac-field'}, '目录路径',
-            h('input', {required: true, value: path, placeholder: '输入工作区绝对路径', onChange: e => setPath(e.target.value)}),
-            pickDirectory && h('button', {type: 'button', onClick: async () => {
-              try { const dir = await pickDirectory(); if (dir) setPath(dir); }
-              catch { setNotice('目录选择器不可用，可手动输入绝对路径。'); }
-            }}, '浏览目录')),
+          workspace === '@directory' && h('div', {className: 'ac-field'},
+            h('label', {className:'ac-field'}, '目录路径', h('input', {required: true, value: path, disabled:picking,
+              placeholder: '输入工作区绝对路径', onChange: e => {setPath(e.target.value); setPickerNotice('');}})),
+            pickDirectory && h('button', {type: 'button', disabled:picking, onClick: async () => {
+              setPicking(true);
+              setPickerNotice('');
+              try {
+                const dir = await pickDirectory();
+                if (dir) setPath(dir);
+                else setPickerNotice('已取消选择。');
+              } catch { setPickerNotice('目录选择器未能打开，请重试或手动输入绝对路径。'); }
+              finally { setPicking(false); }
+            }}, picking ? '正在选择目录…' : '浏览目录'),
+            (pickerNotice || !pickDirectory) && h('small', {role:'status'}, pickerNotice || '当前客户端不支持浏览目录，请手动输入绝对路径。')),
           h('label', {className: 'ac-field'}, '模型', h('select', {value: model, onChange: e => {setModel(e.target.value); setMode('dsh');}},
             h('option', {value: ''}, '跟随 DSH 默认模型'),
             model && !catalog?.models.some(m => encode(m) === model) && h('option', {value: model}, JSON.parse(model).join(' / ')),
@@ -160,7 +174,7 @@ window.__ModuleLoader__.load({
           )),
         h('footer', {className: 'ac-form-foot'},
           h('small', null, mode === 'dsh' ? '已授权账号可调用此工作区中的会话工具。' : '使用 AI伙伴配置文件中的模型回复。'),
-          h('button', {type: 'submit', className: 'ac-primary', disabled: busy || (mode === 'dsh' && (!catalog || !qq.harnessAvailable))}, '保存会话设置')),
+          h('button', {type: 'submit', className: 'ac-primary', disabled: busy || picking || (mode === 'dsh' && (!catalog || !qq.harnessAvailable))}, '保存会话设置')),
         notice && h('p', {role: 'status'}, notice));
     }
     function QQPanel({qq, refresh, pickDirectory}) {
@@ -245,6 +259,34 @@ window.__ModuleLoader__.load({
                 h('ul', null, ...qq.allowedUsers.map(id => h('li', {key: id}, id, id === qq.ownerOpenId && ' · 与主人共享记忆'))))),
             notice && h('p', {role: 'status'}, notice)));
     }
+    function CharacterName({name, editable, onSaved}) {
+      const [draft, setDraft] = React.useState(null);
+      const [saving, setSaving] = React.useState(false);
+      const [error, setError] = React.useState('');
+      if (!editable || draft === null) return h('div', {className:'ac-profile-name'},
+        h('h3', null, name), editable && h('button', {type:'button', onClick:() => {setDraft(name); setError('');}}, '改名'));
+      async function save(event) {
+        event.preventDefault();
+        if (!draft.trim() || saving) return;
+        setSaving(true);
+        setError('');
+        try {
+          const response = await fetch('/api/ai-companion/name', {method:'POST',
+            headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:draft.trim()})});
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || '名字未保存，请重试。');
+          onSaved(result.name);
+          setDraft(null);
+        } catch (err) { setError(err.message || '名字未保存，请重试。'); }
+        finally { setSaving(false); }
+      }
+      return h('form', {className:'ac-profile-name', onSubmit:save, 'aria-label':'修改角色名字'},
+        h('label', {className:'ac-field'}, '角色名字', h('input', {required:true, autoFocus:true, maxLength:48,
+          value:draft, disabled:saving, onChange:e => setDraft(e.target.value)})),
+        h('button', {type:'submit', disabled:saving || !draft.trim()}, saving ? '保存中…' : '保存名字'),
+        h('button', {type:'button', disabled:saving, onClick:() => setDraft(null)}, '取消'),
+        error && h('span', {role:'alert'}, error));
+    }
     function StatusPage({pickDirectory}) {
       const [tab, setTab] = React.useState('角色状态');
       const [data, setData] = React.useState(null);
@@ -304,7 +346,8 @@ window.__ModuleLoader__.load({
       return h('section', {className: 'ac-settings'},
         h('style', null, styles),
         h('div', {style: {display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16}},
-          h('h2', {style: {fontSize: 20, margin: 0}}, 'AI伙伴'),
+          h('h2', {style: {fontSize: 20, margin: 0}}, 'AI伙伴',
+            data?.version && h('small', {style:{...secondary, marginInlineStart:8, fontWeight:500}}, 'v' + data.version)),
           h('button', {type: 'button', disabled: busy, onClick: refresh,
             style: {padding: '6px 14px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l2, #8886)',
               background: 'transparent', color: 'inherit', cursor: 'pointer'}}, busy ? '刷新中…' : '刷新')),
@@ -318,7 +361,10 @@ window.__ModuleLoader__.load({
           h('img', {src: data.gender === 'male' ? '/api/ai-companion/character-male.webp' : '/api/ai-companion/character.webp',
             alt: data.name + '的' + (data.gender === 'male' ? '男性' : '女性') + '角色立绘', width:800, height:1000}),
           h('div', {className: 'ac-profile-info'},
-          h('h3', null, data.name),
+          h(CharacterName, {name:data.name, editable:data.canEditName, onSaved:name => {
+            setData(previous => ({...previous, name}));
+            refresh();
+          }}),
           data.canEditGender && h('div', {className: 'ac-tabs', role: 'group', 'aria-label': '角色性别', style: {marginTop:0}},
             ...[['female','女'], ['male','男']].map(([gender,label]) => h('button', {key:gender, type:'button',
               disabled:savingGender, 'aria-pressed':(data.gender || 'female') === gender, onClick:() => chooseGender(gender)}, label))),
@@ -334,7 +380,12 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section', id: 'ai-companion', order: 80, label: () => 'AI伙伴',
-        inject: () => ({pickDirectory: ctx.get?.('uiWorkspace') ? () => ctx.get('uiWorkspace').pickDirectory() : undefined})
+        inject: () => {
+          const desktop = window.__DSH_DIRECTORY_PICKER__;
+          if (typeof desktop?.pick === 'function') return {pickDirectory:() => desktop.pick()};
+          const workspace = ctx.get?.('uiWorkspace');
+          return {pickDirectory:typeof workspace?.pickDirectory === 'function' ? () => workspace.pickDirectory() : undefined};
+        }
       }, StatusPage));
     }
     return {inject: ['slots'], apply};

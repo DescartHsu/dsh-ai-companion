@@ -42,6 +42,23 @@ test('character gender persists across restart and is used in the next model pro
     assert.equal(restored.gender, 'female');
   } finally { await restored.stop(); }
 });
+test('renaming the character survives restart and updates its introduction without losing memories', async t => {
+  const {engine, config} = await fixture(t);
+  config.character.persona = '你是澜，温暖且友善。';
+  assert.equal(engine.characterName, '澜');
+  await engine.remember('owner','喜欢花');
+  assert.equal(await engine.setCharacterName('  小葵  '), '小葵');
+  for (const bad of [undefined, '', '  ', '分\n行', '长'.repeat(49)]) await assert.rejects(engine.setCharacterName(bad));
+  await engine.stop();
+  const restored = await new Companion(config, {complete: async ([prompt]) => {
+    assert.match(prompt.content, /你是小葵，温暖且友善。/);
+    assert.match(prompt.content, /当前角色名字：小葵/);
+    assert.match(prompt.content, /喜欢花/);
+    return '你好';
+  }}).start();
+  try { assert.equal(restored.characterName,'小葵'); await restored.chat('owner','你好'); }
+  finally { await restored.stop(); }
+});
 test('paginated memories remain isolated and failed writes roll back', async t => {
   const {engine} = await fixture(t);
   await engine.remember('qq:42', 'private');

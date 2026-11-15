@@ -1,5 +1,7 @@
 import { QQInputError } from './qq-settings.js';
 import { readFile } from 'node:fs/promises';
+import metadata from '../package.json' with {type: 'json'};
+import { InvalidCharacterName } from './engine.js';
 
 export const STATUS_PATH = '/api/ai-companion/status';
 
@@ -45,12 +47,13 @@ export function registerSettings(ctx, engine, qq) {
           if (!input || typeof input !== 'object') throw new Error();
         } catch { return reply(res, 400, {error: '请求格式无效。'}); }
         try { return reply(res, 200, await update(input)); }
-        catch (error) { return reply(res, 400, {error: error instanceof QQInputError ? error.message : '无法保存设置，请稍后重试。'}); }
+        catch (error) { return reply(res, 400, {error: error instanceof QQInputError || error instanceof InvalidCharacterName ? error.message : '无法保存设置，请稍后重试。'}); }
       }
       }), 'ai-companion: ' + path);
     }
     if (qq) registerAction('/api/ai-companion/qq', input => qq.update(input));
     registerAction('/api/ai-companion/gender', async input => ({gender: await engine.setGender(input.gender)}));
+    registerAction('/api/ai-companion/name', async input => ({name: await engine.setCharacterName(input.name)}));
     child.effect(() => child.webServer.register({
       kind: 'exact',
       path: STATUS_PATH,
@@ -58,7 +61,9 @@ export function registerSettings(ctx, engine, qq) {
         const rejection = child.connection.requestRejection(req);
         if (rejection !== undefined) return reply(res, rejection, {error: '无法访问角色状态'});
         if (req.method !== 'GET') return reply(res, 405, {error: 'Method not allowed'});
-        const body = {name: engine.config.character.name, gender: engine.gender, canEditGender: isOwner(req), state: engine.snapshot()};
+        const owner = isOwner(req);
+        const body = {version: metadata.version, name: engine.characterName, gender: engine.gender,
+          canEditGender: owner, canEditName: owner, state: engine.snapshot()};
         if (qq && isOwner(req)) body.qq = qq.status();
         return reply(res, 200, body);
       }

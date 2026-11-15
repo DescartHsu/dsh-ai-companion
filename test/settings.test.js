@@ -5,8 +5,8 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import React, {act} from 'react';
-import { createRoot } from 'react-dom/client';
 import { registerSettings } from '../src/settings.js';
+import metadata from '../package.json' with {type:'json'};
 
 test('settings status enforces host access and returns only name and simulated state', () => {
   let route;
@@ -23,7 +23,7 @@ test('settings status enforces host access and returns only name and simulated s
       });
     }
   };
-  registerSettings(ctx, {config: {character: {name: '澜'}, token: 'secret'}, gender:'female', snapshot: () => state});
+  registerSettings(ctx, {characterName:'澜', gender:'female', snapshot: () => state});
   const response = {writeHead(code) {this.status = code;}, end(body) {this.body = JSON.parse(body);}};
   reject = 401;
   route.handler({method: 'GET'}, response);
@@ -33,7 +33,7 @@ test('settings status enforces host access and returns only name and simulated s
   assert.equal(response.status, 405);
   route.handler({method: 'GET'}, response);
   assert.equal(response.status, 200);
-  assert.deepEqual(response.body, {name: '澜', gender:'female', canEditGender:false, state});
+  assert.deepEqual(response.body, {version:metadata.version, name:'澜', gender:'female', canEditGender:false, canEditName:false, state});
   ctx.dispose();
   assert.ok(released);
 });
@@ -45,19 +45,22 @@ test('desktop QQ settings accept only owner JSON actions and hide pairing detail
   registerSettings({inject(_deps, apply) {apply({
     connection: {requestRejection: () => undefined, admit: () => ({peer: {principal: {kind}}})},
     effect: fn => fn(), webServer: {register: route => routes.set(route.path, route)}
-  });}}, {config: {character: {name: '澜'}}, snapshot: () => ({})}, {
+  });}}, {characterName:'澜', setCharacterName:async name => name, snapshot: () => ({})}, {
     status: () => ({pairingCode: 'owner-only'}), update: async input => {updates.push(input); return {mode: 'official'};}
   });
   const res = {writeHead(code) {this.code = code;}, end(body) {this.body = JSON.parse(body);}};
-  const post = async (body, type = 'application/json') => {
+  const post = async (body, type = 'application/json', path = '/api/ai-companion/qq') => {
     const req = Object.assign(Readable.from([body]), {method: 'POST', headers: {'content-type': type}});
-    await routes.get('/api/ai-companion/qq').handler(req, res);
+    await routes.get(path).handler(req, res);
     return res.code;
   };
   routes.get('/api/ai-companion/status').handler({method: 'GET'}, res);
   assert.equal(res.body.qq, undefined);
   assert.equal(await post('{}'), 403);
+  assert.equal(await post('{"name":"小葵"}','application/json','/api/ai-companion/name'), 403);
   kind = 'owner';
+  assert.equal(await post('{"name":"小葵"}','application/json','/api/ai-companion/name'), 200);
+  assert.equal(res.body.name,'小葵');
   assert.equal(await post('{}', 'text/plain'), 415);
   assert.equal(await post('invalid'), 400);
   assert.equal(await post('x'.repeat(9000)), 413);
@@ -72,18 +75,24 @@ test('settings navigation mounts a live state page with refresh, error feedback 
   const previousDocument = globalThis.document;
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
+  const {createRoot} = await import('react-dom/client');
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const timers = new Set();
   let calls = 0;
   let fail = false;
   let signal;
   const actions = [];
+  let characterName = '澜';
   const sandbox = {
     window: {__ModuleLoader__: {load(value) { module = value.factory(() => React); }}},
     AbortController, AbortSignal,
     setInterval(callback) { timers.add(callback); return callback; },
     clearInterval(callback) { timers.delete(callback); },
     async fetch(path, options) {
+      if (path === '/api/ai-companion/name') {
+        characterName = JSON.parse(options.body).name;
+        return {ok:true, json:async () => ({name:characterName})};
+      }
       if (path === '/api/ai-companion/qq') {
         const input = JSON.parse(options.body);
         if (input.action === 'catalog') return {ok:true, json:async () => ({
@@ -98,7 +107,7 @@ test('settings navigation mounts a live state page with refresh, error feedback 
       signal = options.signal;
       calls++;
       return {ok: !fail, json: async () => ({
-        name: '澜', state: {mood: 0, energy: 81.3, trust: 0, bpm: 73},
+        name:characterName, version:metadata.version, canEditName:true, state: {mood: 0, energy: 81.3, trust: 0, bpm: 73},
         qq: {mode: 'official', appId: '123', harnessAvailable:true, hasSecret: true, allowedUsers: [], connection: 'connected',
           pairingCode: 'test-code', pairedOpenId: 'visitor'}
       })};
@@ -107,17 +116,40 @@ test('settings navigation mounts a live state page with refresh, error feedback 
   vm.runInNewContext(await readFile(new URL('../src/client.js', import.meta.url), 'utf8'), sandbox);
   let registration;
   let Page;
-  module.apply({slots: {
+  const chosen = 'D:\\项目 目录';
+  let outcome = chosen;
+  const host = {pickDirectory: async () => '/host/path'};
+  module.apply({get: () => host, slots: {
     inject(slot, callback) {assert.equal(slot, 'settings.section'); callback();},
     register(options, component) {registration = options; Page = component;}
   }});
   assert.equal(registration.label(), 'AI伙伴');
   assert.equal(registration.name, 'settings.section');
+  assert.equal(await registration.inject().pickDirectory(), '/host/path');
+  sandbox.window.__DSH_DIRECTORY_PICKER__ = {pick: async () => {
+    if (outcome instanceof Error) throw outcome;
+    return outcome;
+  }};
   const root = createRoot(dom.window.document.getElementById('root'));
   try {
-    await act(async () => root.render(React.createElement(Page)));
+    await act(async () => root.render(React.createElement(Page, registration.inject())));
     const text = dom.window.document.body.textContent;
     const button = name => [...dom.window.document.querySelectorAll('button')].find(item => item.textContent === name);
+    assert.match(dom.window.document.querySelector('h2').textContent, new RegExp(metadata.version));
+    await act(async () => button('改名').click());
+    assert.equal(dom.window.document.querySelector('input').value,'澜');
+    await act(async () => button('取消').click());
+    await act(async () => button('改名').click());
+    const nameInput = dom.window.document.querySelector('input');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value').set.call(nameInput,'小葵');
+      nameInput.dispatchEvent(new dom.window.Event('input', {bubbles:true}));
+      for (const update of timers) await update();
+    });
+    assert.equal(nameInput.value,'小葵');
+    await act(async () => button('保存名字').click());
+    assert.equal(characterName,'小葵');
+    assert.equal(dom.window.document.querySelector('.ac-profile-name h3').textContent,'小葵');
     assert.ok(!text.includes('QQ Bot 接入'));
     assert.equal(dom.window.document.querySelector('form'), null);
     await act(async () => button('QQ Bot').click());
@@ -129,6 +161,17 @@ test('settings navigation mounts a live state page with refresh, error feedback 
       await act(async () => {field.value = value; field.dispatchEvent(new dom.window.Event('change', {bubbles:true}));});
     }
     await select(0, 'dsh');
+    await select(1, '@directory');
+    await act(async () => button('浏览目录').click());
+    const path = routingForm.querySelector('input');
+    assert.equal(path.value,chosen);
+    outcome = null;
+    await act(async () => button('浏览目录').click());
+    assert.equal(path.value,chosen);
+    outcome = new Error();
+    await act(async () => button('浏览目录').click());
+    assert.match(routingForm.textContent,/目录选择器未能打开/);
+    assert.equal(path.value,chosen);
     await select(1, 'work');
     await select(2, '["p","m"]');
     await act(async () => routingForm.dispatchEvent(new dom.window.Event('submit', {bubbles:true,cancelable:true})));
@@ -139,8 +182,9 @@ test('settings navigation mounts a live state page with refresh, error feedback 
     assert.equal(secret.required, false);
     assert.ok(dom.window.document.body.textContent.includes('/pair test-code'));
     for (const label of ['澜', '心情', '精力', '81.3', '信任度', '模拟心率', '73']) assert.ok(text.includes(label));
+    const beforeRefresh = calls;
     await act(async () => dom.window.document.querySelector('button').click());
-    assert.equal(calls, 3);
+    assert.equal(calls, beforeRefresh + 1);
     await act(async () => secret.form.dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true})));
     await act(async () => dom.window.document.querySelector('input[type=checkbox]').click());
     const authorize = [...dom.window.document.querySelectorAll('button')].find(el => el.textContent === '授权此账号');
