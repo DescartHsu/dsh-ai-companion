@@ -1,6 +1,6 @@
 {
   "name": "dsh-ai-companion",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "type": "module",
   "description": "AI伙伴 · DeepSeek Harness 原生角色、持久记忆和 QQ 聊天插件",
   "repository": {
@@ -53,7 +53,8 @@
   "dependencies": {
     "@tencent-connect/qqbot-connector": "1.2.0",
     "@tencent-connect/qqbot-nodejs": "1.0.5",
-    "qrcode": "1.5.4"
+    "qrcode": "1.5.4",
+    "silk-wasm": "3.7.1"
   },
   "devDependencies": {
     "jsdom": "27.2.0",

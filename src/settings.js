@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import metadata from '../package.json' with {type: 'json'};
 import { InvalidCharacterName } from './engine.js';
 import { ImageError } from './image-generation.js';
+import { VoiceError } from './voice.js';
 
 export const STATUS_PATH = '/api/ai-companion/status';
 
@@ -48,12 +49,13 @@ export function registerSettings(ctx, engine, qq) {
           if (!input || typeof input !== 'object') throw new Error();
         } catch { return reply(res, 400, {error: '请求格式无效。'}); }
         try { return reply(res, 200, await update(input)); }
-        catch (error) { return reply(res, 400, {error: error instanceof QQInputError || error instanceof InvalidCharacterName || error instanceof ImageError ? error.message : '无法保存设置，请稍后重试。'}); }
+        catch (error) { return reply(res, 400, {error: error instanceof QQInputError || error instanceof InvalidCharacterName || error instanceof ImageError || error instanceof VoiceError ? error.message : '无法保存设置，请稍后重试。'}); }
       }
       }), 'ai-companion: ' + path);
     }
     if (qq) registerAction('/api/ai-companion/qq', input => qq.update(input));
     if (engine.images) registerAction('/api/ai-companion/images', input => engine.images.update(input));
+    if (engine.voice) registerAction('/api/ai-companion/voice', input => engine.voice.update(input, engine.characterName));
     registerAction('/api/ai-companion/gender', async input => ({gender: await engine.setGender(input.gender)}));
     registerAction('/api/ai-companion/name', async input => ({name: await engine.setCharacterName(input.name)}));
     child.effect(() => child.webServer.register({
@@ -68,6 +70,7 @@ export function registerSettings(ctx, engine, qq) {
           canEditGender: owner, canEditName: owner, state: engine.snapshot()};
         if (qq && isOwner(req)) body.qq = qq.status();
         if (owner && engine.images) body.images = engine.images.status();
+        if (owner && engine.voice) body.voice = engine.voice.status(engine.characterName);
         return reply(res, 200, body);
       }
     }), 'ai-companion: settings status');

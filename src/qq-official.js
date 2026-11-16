@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { QQBot } from '@tencent-connect/qqbot-nodejs';
+import { isVoiceAttachment } from '@tencent-connect/qqbot-nodejs/protocol';
+import { downloadQQAudio, VoiceError } from './voice.js';
 import { QQSessionError } from './qq-harness.js';
 import { QQImageConversations } from './qq-image-conversation.js';
 
@@ -51,7 +53,10 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
     if (seen.size > 2000) seen.delete(seen.keys().next().value);
     const activity = {receivedAt: now, status: '等待处理', error: null};
     lastMessage = activity;
-    if (typeof content === 'string' && /^\/pair(?:\s|$)/.test(content)) {
+    const attachments = message.attachments ?? [];
+    const single = attachments.length === 1 ? attachments[0] : null;
+    const audio = single && (isVoiceAttachment(single) || single.voice_wav_url || single.asr_refer_text) ? single : null;
+    if (!attachments.length && typeof content === 'string' && /^\/pair(?:\s|$)/.test(content)) {
       activity.status = '配对码不匹配，请使用页面上的当前配对码';
       if (content.trim() === '/pair ' + pairingCode) {
         pairedOpenId = senderId;
@@ -61,8 +66,8 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
       return;
     }
     if (!config.allowedUsers.includes(senderId)) { activity.status = '账号尚未授权，请在下方配对并授权'; return; }
-    if (typeof content !== 'string' || !content.trim() || content.length > 8000 || message.attachments?.length) {
-      activity.status = '已跳过，仅支持 1～8000 字的纯文字私聊';
+    if (!audio && (typeof content !== 'string' || !content.trim() || content.length > 8000 || attachments.length)) {
+      activity.status = '已跳过，仅支持文字或单条语音私聊';
       return;
     }
     if (tasks.size >= 32) { activity.status = '消息过多，请稍后重新发送'; return; }
@@ -70,36 +75,52 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
     // OpenIDs are scoped to a QQ app. Keep identities distinct if the app changes.
     const identity = senderId === config.ownerOpenId ? engine.config.ownerId
       : 'qqbot:' + createHash('sha256').update(config.appId + ':' + senderId).digest('hex');
+    const ping = !audio && content.trim().toLowerCase() === '/ping';
     async function respond() {
       let text;
       let image;
+      let speak = false;
       if (controller.signal.aborted) return;
       const target = {scope: 'c2c', targetId: senderId, msgId: messageId};
-      if (content.trim().toLowerCase() === '/ping') {
+      if (ping) {
         text = 'QQ 收发正常。';
       } else {
         const harness = config.harness;
         activity.status = harness ? '正在等待 DSH 回复' : '正在等待 AI伙伴回复';
         try {
-          const result = await conversations.reply(senderId, content, engine, controller.signal, instruction => {
+          let input = content;
+          if (audio) {
+            activity.status = '正在识别 QQ 语音';
+            input = await engine.voice.recognize(audio.asr_refer_text,
+              signal => downloadQQAudio(audio.voice_wav_url || audio.url, signal), controller.signal);
+          }
+          const result = await conversations.reply(senderId, input, engine, controller.signal, instruction => {
             let llm;
             if (harness) {
               if (!engine.harnessRouting) throw new QQSessionError('DSH 会话服务尚未就绪。');
               llm = engine.harnessRouting.conversation(harness, config.appId, senderId, controller.signal);
             }
-            return engine.chat(identity, content, llm, instruction);
+            return engine.chat(identity, input, llm, instruction);
           }, () => { activity.status = '正在生成图片'; });
           image = result.image;
           text = result.text;
+          speak = result.speak;
           if (result.failed) activity.error = text;
         } catch (error) {
-          activity.error = replyProblem(error, harness);
-          text = '收到你的消息了，这次没能完成回复。请稍后重试，详情可在 DSH 的「AI伙伴 → QQ Bot」查看。';
+          activity.error = error instanceof VoiceError ? error.message : replyProblem(error, harness);
+          text = error instanceof VoiceError ? error.message : '收到你的消息了，这次没能完成回复。请稍后重试，详情可在 DSH 的「AI伙伴 → QQ Bot」查看。';
         }
       }
       if (controller.signal.aborted) return;
       activity.status = '正在发回 QQ';
       try {
+        if (speak && engine.voice) {
+          const result = await engine.voice.deliver(engine, text, Boolean(audio), controller.signal,
+            value => bot.sendText(target, value), buffer => bot.sendVoice(target, {buffer}));
+          activity.error = result.fallback || (result.textFailed ? 'QQ 文字发送失败。' : null);
+          activity.status = result.fallback ? '语音失败，已发回原文' : result.voice ? '语音已发回 QQ' : '已发回 QQ';
+          return;
+        }
         if (image) await bot.sendImage(target, image);
         else await bot.sendText(target, text);
         activity.status = image ? '图片已发回 QQ' : activity.error ? '已将失败提示发回 QQ' : '已发回 QQ';
@@ -114,7 +135,7 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
         }
       }
     }
-    const task = content.trim().toLowerCase() === '/ping' ? respond() : conversations.run(senderId, respond);
+    const task = ping ? respond() : conversations.run(senderId, respond);
     tasks.add(task);
     return task.finally(() => tasks.delete(task));
   }

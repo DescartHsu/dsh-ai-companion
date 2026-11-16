@@ -1,6 +1,7 @@
 node_modules/
 config.local.json
 qq-official.private.json
+tts.private.json
 data/
 *.tgz
 *.log

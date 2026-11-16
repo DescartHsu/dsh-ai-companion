@@ -46,7 +46,8 @@ test('desktop QQ settings accept only owner JSON actions and hide pairing detail
     connection: {requestRejection: () => undefined, admit: () => ({peer: {principal: {kind}}})},
     effect: fn => fn(), webServer: {register: route => routes.set(route.path, route)}
   });}}, {characterName:'澜', setCharacterName:async name => name, snapshot: () => ({}),
-    images:{status:()=>({hasKey:true}), update:async ()=>({hasKey:true})}}, {
+    images:{status:()=>({hasKey:true}), update:async ()=>({hasKey:true})},
+    voice:{status:()=>({mode:'follow'}), update:async (_input,character)=>({character})}}, {
     status: () => ({pairingCode: 'owner-only'}), update: async input => {updates.push(input); return {mode: 'official'};}
   });
   const res = {writeHead(code) {this.code = code;}, end(body) {this.body = JSON.parse(body);}};
@@ -58,10 +59,14 @@ test('desktop QQ settings accept only owner JSON actions and hide pairing detail
   routes.get('/api/ai-companion/status').handler({method: 'GET'}, res);
   assert.equal(res.body.qq, undefined);
   assert.equal(res.body.images, undefined);
+  assert.equal(res.body.voice, undefined);
+  assert.equal(await post('{}','application/json','/api/ai-companion/voice'),403);
   assert.equal(await post('{}','application/json','/api/ai-companion/images'),403);
   assert.equal(await post('{}'), 403);
   assert.equal(await post('{"name":"小葵"}','application/json','/api/ai-companion/name'), 403);
   kind = 'owner';
+  assert.equal(await post('{}','application/json','/api/ai-companion/voice'),200);
+  assert.equal(res.body.character,'澜');
   assert.equal(await post('{}','application/json','/api/ai-companion/images'),200);
   assert.equal(await post('{"name":"小葵"}','application/json','/api/ai-companion/name'), 200);
   assert.equal(res.body.name,'小葵');
@@ -88,12 +93,20 @@ test('settings navigation mounts a live state page with refresh, error feedback 
   const actions = [];
   let characterName = '澜';
   let imageConfig = {enabled:false,endpoint:'https://image.example/v1',model:'my-model',hasKey:false};
+  let voiceConfig = {mode:'follow',endpoint:'https://speaker.example/v1',model:'test-speech',male:'onyx',female:'alloy',
+    asrEndpoint:'',asrModel:'',emotion:true};
   const sandbox = {
     window: {__ModuleLoader__: {load(value) { module = value.factory(() => React); }}},
     AbortController, AbortSignal,
     setInterval(callback) { timers.add(callback); return callback; },
     clearInterval(callback) { timers.delete(callback); },
     async fetch(path, options) {
+      if (path === '/api/ai-companion/voice') {
+        const {apiKey, asrKey, ...values} = JSON.parse(options.body);
+        assert.equal(apiKey,'new-speech-key');
+        voiceConfig = {...values,hasKey:true};
+        return {ok:true,json:async()=>voiceConfig};
+      }
       if (path === '/api/ai-companion/images') {
         const {enabled,endpoint,model,apiKey} = JSON.parse(options.body);
         assert.equal(apiKey,'new-image-key');
@@ -118,7 +131,7 @@ test('settings navigation mounts a live state page with refresh, error feedback 
       signal = options.signal;
       calls++;
       return {ok: !fail, json: async () => ({
-        name:characterName, version:metadata.version, canEditName:true, images:imageConfig, state: {mood: 0, energy: 81.3, trust: 0, bpm: 73},
+        name:characterName, version:metadata.version, canEditName:true, images:imageConfig, voice:{...voiceConfig,character:characterName}, state: {mood: 0, energy: 81.3, trust: 0, bpm: 73},
         qq: {mode: 'official', appId: '123', harnessAvailable:true, hasSecret: true, allowedUsers: [], connection: 'connected',
           pairingCode: 'test-code', pairedOpenId: 'visitor'}
       })};
@@ -171,6 +184,22 @@ test('settings navigation mounts a live state page with refresh, error feedback 
     await act(async () => button('保存生图设置').click());
     assert.equal(imageConfig.enabled,true);
     assert.equal(key.value,'');
+    await act(async () => button('语音').click());
+    assert.match(dom.window.document.body.textContent,/小葵的声音/);
+    const mode = dom.window.document.querySelector('select');
+    assert.equal(mode.value,'follow');
+    const speechKey = dom.window.document.querySelector('input[type=password]');
+    await act(async () => {
+      mode.value = 'both';
+      mode.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+    });
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value').set.call(speechKey,'new-speech-key');
+      speechKey.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+    });
+    await act(async () => button('保存语音设置').click());
+    assert.equal(voiceConfig.mode,'both');
+    assert.equal(speechKey.value,'');
     await act(async () => button('角色状态').click());
     assert.ok(!text.includes('QQ Bot 接入'));
     assert.equal(dom.window.document.querySelector('form'), null);

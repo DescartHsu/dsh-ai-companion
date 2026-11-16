@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
       .ac-settings button, .ac-settings input, .ac-settings select { font: inherit; }
       .ac-settings button { cursor: pointer; }
       .ac-settings :is(button,select,input,summary):focus-visible { outline: 3px solid #338ce2; outline-offset: 3px; }
-      .ac-tabs { display: inline-flex; gap: 4px; margin: 16px 0; padding: 4px; background: var(--ac-wash); border-radius: 12px; }
+      .ac-tabs { display: inline-flex; flex-wrap: wrap; gap: 4px; margin: 16px 0; padding: 4px; background: var(--ac-wash); border-radius: 12px; }
       .ac-tabs button { border: 0; color: var(--ac-muted); background: transparent; border-radius: 9px; padding: 7px 18px; font-size: 14px; }
       .ac-tabs button[aria-pressed=true] { background: var(--ac-surface); color: var(--ac-ink); font-weight: 650; box-shadow: 0 1px 5px #0002; }
       .ac-qq { display: grid; gap: 14px; font-size: 14px; line-height: 1.55; }
@@ -305,6 +305,57 @@ window.__ModuleLoader__.load({
         h('section', {className:'ac-card'}, h('h3', null, '在 QQ 中画图'),
           h('p', null, '可以说「自拍，背景是海边」或「/draw 月光下的白猫」。接着问「图呢？」可以取图，说「换成水彩风格」可以按上一张的描述再画。')));
     }
+    function VoiceSettings({settings, refresh}) {
+      const [draft, setDraft] = React.useState(null);
+      const [notice, setNotice] = React.useState('');
+      const [busy, setBusy] = React.useState(false);
+      const value = draft ?? settings;
+      function change(field, next) { setDraft({...value, [field]:next}); setNotice(''); }
+      function field(key, label, placeholder, type = 'text', required = false) {
+        return h('label', {className:'ac-field'}, label, h('input', {type, required, placeholder,
+          autoComplete:type === 'password' ? 'new-password' : undefined, disabled:busy, value:value[key] ?? '',
+          onChange:e => change(key,e.target.value)}));
+      }
+      async function save(event) {
+        event.preventDefault();
+        setBusy(true);
+        setNotice('');
+        try {
+          const res = await fetch('/api/ai-companion/voice', {method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({...value, apiKey:value.apiKey || '', asrKey:value.asrKey || ''})});
+          const next = await res.json();
+          if (!res.ok) throw new Error(next.error || '语音设置未保存。');
+          setDraft(next);
+          setNotice('语音设置已保存，下条私聊消息生效。');
+          refresh();
+        } catch (error) { setNotice(error.message || '语音设置未保存。'); }
+        finally { setBusy(false); }
+      }
+      const spoken = value.mode !== 'text';
+      return h('form', {className:'ac-qq', 'aria-label':'QQ 语音设置', onSubmit:save},
+        h('section', {className:'ac-card'}, h('h3', null, 'QQ 语音回复'),
+          h('label', {className:'ac-field'}, '回复方式', h('select', {value:value.mode, disabled:busy,
+            onChange:e=>change('mode',e.target.value)},
+            ...[['follow','跟随来信（语音回语音，文字回文字）'], ['text','仅文字'], ['voice','仅语音'], ['both','文字＋语音']]
+              .map(([id,label])=>h('option',{key:id,value:id},label))))),
+        h('section', {className:'ac-card'}, h('h3', null, '语音合成'),
+          h('div', {className:'ac-fields'},
+            field('endpoint','TTS 服务地址','https://服务地址/v1','url',spoken),
+            field('model','TTS 模型','填写服务商的模型 ID','text',spoken),
+            field('apiKey','TTS API Key',settings.hasKey && value.endpoint === settings.endpoint ? '已保存，留空沿用' : '本机免密服务可留空','password'))),
+        h('section', {className:'ac-card'}, h('h3', null, value.character + '的声音'),
+          h('div', {className:'ac-fields'}, field('female','女性角色音色','服务商音色 ID','text',spoken),
+            field('male','男性角色音色','服务商音色 ID','text',spoken)),
+          h('label', {className:'ac-check'}, h('input',{type:'checkbox',checked:value.emotion, disabled:busy,
+            onChange:e=>change('emotion',e.target.checked)}),'随角色心情调整语速')),
+        h('section', {className:'ac-card'}, h('h3', null, '语音识别'),
+          h('p', null, '优先使用 QQ 随语音附带的转写。没有转写时，或使用 OneBot 时，由下方服务识别。'),
+          h('div', {className:'ac-fields'}, field('asrEndpoint','识别服务地址','https://服务地址/v1','url'),
+            field('asrModel','识别模型','填写服务商的转写模型 ID'),
+            field('asrKey','识别 API Key',settings.hasAsrKey && value.asrEndpoint === settings.asrEndpoint ? '已保存，留空沿用' : '本机免密服务可留空','password'))),
+        h('footer', {className:'ac-form-foot'}, notice && h('span',{role:'status'},notice),
+          h('button',{type:'submit',className:'ac-primary',disabled:busy},busy ? '保存中…' : '保存语音设置')));
+    }
     function CharacterName({name, editable, onSaved}) {
       const [draft, setDraft] = React.useState(null);
       const [saving, setSaving] = React.useState(false);
@@ -398,12 +449,14 @@ window.__ModuleLoader__.load({
             style: {padding: '6px 14px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l2, #8886)',
               background: 'transparent', color: 'inherit', cursor: 'pointer'}}, busy ? '刷新中…' : '刷新')),
         h('nav', {'aria-label': 'AI伙伴功能', className: 'ac-tabs'},
-          ...['角色状态', 'QQ Bot', '生图'].map(label => h('button', {key: label, type: 'button', 'aria-pressed': tab === label,
+          ...['角色状态', 'QQ Bot', '生图', '语音'].map(label => h('button', {key: label, type: 'button', 'aria-pressed': tab === label,
             onClick: () => setTab(label)}, label))),
         error && h('p', {role: 'alert'}, error),
         !data && !error && h('p', {role: 'status', style: secondary}, '正在读取角色状态…'),
         tab === 'QQ Bot' && data && (data.qq ? h(QQPanel, {qq: data.qq, refresh, pickDirectory}) : h('p', null, '需要 DSH 主人权限才能管理 QQ Bot。')),
         tab === '生图' && data && (data.images ? h(ImageSettings, {settings:data.images, refresh}) : h('p', null, '需要 DSH 主人权限才能管理生图 API。')),
+        tab === '语音' && data && (data.voice ? h(VoiceSettings, {key:data.voice.character, settings:data.voice, refresh})
+          : h('p', null, '需要 DSH 主人权限才能管理语音。')),
         tab === '角色状态' && data && h('div', {className: 'ac-profile'},
           h('img', {src: data.gender === 'male' ? '/api/ai-companion/character-male.webp' : '/api/ai-companion/character.webp',
             alt: data.name + '的' + (data.gender === 'male' ? '男性' : '女性') + '角色立绘', width:800, height:1000}),

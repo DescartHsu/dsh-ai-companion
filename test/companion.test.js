@@ -8,6 +8,8 @@ import { createServer } from 'node:http';
 import { Companion } from '../src/engine.js';
 import { OpenAICompatible } from '../src/llm.js';
 import { OneBot, verifySignature } from '../src/qq.js';
+import { VoiceSettings } from '../src/voice.js';
+import { encode, isSilk } from 'silk-wasm';
 import { startServer } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
 import { apply } from '../src/plugin.js';
@@ -122,6 +124,76 @@ test('OneBot signature, allowlist, shared owner identity, literal text and dedup
   assert.deepEqual(await q.receive({...event,message_type:'group'}),{ignored:true});
   assert.deepEqual(await q.receive(event),{sent:true});assert.deepEqual(await q.receive(event),{duplicate:true}); assert.equal(sends,1);assert.equal(engine.user('owner').history.length,2);
 });
+test('OneBot recognizes signed-in peer audio, replies in kind and retains the same conversation', async t => {
+  const {engine, config} = await fixture(t);
+  engine.voice = await VoiceSettings.open(config.dataDir);
+  const heard = [], spoken = [], sent = [];
+  const http = createServer(async (req,res) => {
+    if (req.url === '/v1/audio/transcriptions') {
+      const form = await new Response(req, {headers:req.headers}).formData();
+      heard.push({auth:req.headers.authorization, model:form.get('model'), file:Buffer.from(await form.get('file').arrayBuffer())});
+      res.setHeader('content-type','application/json');
+      return res.end(JSON.stringify({text:heard.length === 1 ? '今天开心' : ''}));
+    }
+    const speech = await new Response(req).json();
+    spoken.push(speech);
+    res.setHeader('content-type','audio/pcm');
+    res.end(Buffer.alloc(4800));
+  });
+  await new Promise(resolve=>http.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{http.closeAllConnections();return new Promise(resolve=>http.close(resolve));});
+  const base = 'http://127.0.0.1:' + http.address().port;
+  const current = engine.voice.status('澜');
+  assert.equal(current.mode,'follow');
+  await engine.voice.update({...current,endpoint:base,model:'speaker',female:'voice-one',emotion:false,
+    asrEndpoint:base,asrModel:'listener',asrKey:'listen-key'},'澜');
+  const silk = await encode(Buffer.alloc(4800),24000);
+  const bot = new OneBot({baseUrl:base,allowedUsers:['123'],ownerQQ:'123'},engine,async (url,opts)=>{
+    if (url.endsWith('/get_record')) {
+      assert.deepEqual(JSON.parse(opts.body),{file:'voice.amr',out_format:'wav'});
+      return Response.json({retcode:0,data:{base64:Buffer.concat([Buffer.from('#!AMR\n'), silk.data]).toString('base64')}});
+    }
+    sent.push(JSON.parse(opts.body).message[0]);
+    return Response.json({status:'ok',retcode:0});
+  });
+  const event = {post_type:'message',message_type:'private',self_id:999,user_id:123,message_id:40,time:Date.now()/1000,
+    message:[{type:'record',data:{file:'voice.amr'}}]};
+  await bot.receive({...event,user_id:321});
+  await bot.receive(event);
+  await bot.receive(event);
+  await bot.receive({...event,message_id:41,message:[{type:'text',data:{text:'你呢'}}]});
+  assert.deepEqual(heard.map(x=>[x.auth,x.model]),[['Bearer listen-key','listener']]);
+  assert.equal(heard[0].file.toString('ascii',8,12),'WAVE');
+  assert.equal(heard[0].file.readUInt32LE(24),24000);
+  assert.deepEqual(spoken,[{model:'speaker',input:'你好',voice:'voice-one',speed:1,response_format:'pcm'}]);
+  assert.deepEqual(sent.map(s=>s.type),['record','text']);
+  assert.ok(isSilk(Buffer.from(sent[0].data.file.slice(9),'base64')));
+  assert.deepEqual(engine.user('owner').history.map(m=>m.content),['今天开心','你好','你呢','你好']);
+  await bot.receive({...event,message_id:42});
+  assert.match(sent[2].data.text,/没能听清/);
+  assert.equal(engine.user('owner').history.length,4);
+  assert.equal(spoken.length,1);
+});
+
+test('voice secrets stay scoped to each endpoint and character voices survive restart', async t => {
+  const {config} = await fixture(t);
+  let voice = await VoiceSettings.open(config.dataDir);
+  const base = {...voice.status('澜'),endpoint:'https://speaker.example/v1',asrEndpoint:'https://listener.example/v1',
+    model:'speech',asrModel:'listener',female:'voice-one',male:'voice-two',apiKey:'speaker-secret',asrKey:'listener-secret'};
+  await voice.update(base,'澜');
+  await voice.update({...base,character:'小树',female:'leaf'},'小树');
+  voice = await VoiceSettings.open(config.dataDir);
+  const status = voice.status('澜');
+  assert.ok(!JSON.stringify(status).includes('secret'));
+  assert.equal(status.hasKey,true); assert.equal(status.hasAsrKey,true);
+  assert.equal(status.female,'voice-one'); assert.equal(voice.status('小树').female,'leaf');
+  await assert.rejects(voice.update(base,'小树'),/已切换/);
+  await assert.rejects(voice.update({...base,asrEndpoint:'http://outside.example/v1'},'澜'),/HTTPS/);
+  const changed = await voice.update({...status,endpoint:'https://new.example/v1'},'澜');
+  assert.equal(changed.hasKey,false); assert.equal(changed.hasAsrKey,true);
+  assert.equal(changed.asrEndpoint,'https://listener.example/v1/audio/transcriptions');
+});
+
 test('OneBot sends a generated image as an image segment once to the requesting QQ', async t => {
   const {engine} = await fixture(t);
   const generated = [];

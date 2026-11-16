@@ -91,7 +91,7 @@ export class QQImageConversations {
         const waiting = asking || Boolean(action?.resend);
         const offer = !waiting && offeredDrawing(reply, engine);
         if (last || waiting || offer) this.remember(key, {...last, discussed:true, waiting, offer});
-        return {text:waiting ? clarify : reply};
+        return {text:waiting ? clarify : reply, speak:true};
       }
     }
     onGenerate();

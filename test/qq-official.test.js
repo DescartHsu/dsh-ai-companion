@@ -13,6 +13,8 @@ import { createQQSettings, managedQQ } from '../src/qq-settings.js';
 import { startServer } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
 import { ImageGeneration, imagePrompt } from '../src/image-generation.js';
+import { VoiceSettings } from '../src/voice.js';
+import { decode, getDuration, isSilk } from 'silk-wasm';
 
 test('draw commands and direct requests are distinguished from ordinary chat', () => {
   for (const text of ['你会画图吗？','不想画一只猫','生成一张表格','/drawer']) assert.equal(imagePrompt(text),null);
@@ -98,11 +100,13 @@ test('QR login rotates and cancels attempts, then saves only confirmed credentia
   assert.deepEqual(manager.status().allowedUsers, ['scanner']);
 });
 
-test('official SDK connects, replies only to allowed C2C text and resumes after disconnection', async t => {
+test('official SDK routes allowed C2C text, images and voice, and resumes after disconnection', async t => {
   const requests = [];
   const replies = [];
   const draws = [];
   const uploads = [];
+  const speech = [];
+  const recognized = [];
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
   const http = createServer(async (req, res) => {
     let raw = '';
@@ -111,6 +115,18 @@ test('official SDK connects, replies only to allowed C2C text and resumes after 
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/app/getAppAccessToken') return res.end(JSON.stringify({access_token: 'local-token', expires_in: 3600}));
     if (req.url === '/gateway') return res.end(JSON.stringify({url: 'ws://127.0.0.1:' + http.address().port}));
+    if (req.url === '/v1/audio/transcriptions') {
+      recognized.push(raw);
+      return res.end(JSON.stringify({text:'上一句你说什么？'}));
+    }
+    if (req.url === '/v1/audio/speech') {
+      speech.push(JSON.parse(raw));
+      if (speech.at(-1).model === 'unavailable') { res.statusCode = 503; return res.end('private-provider-body'); }
+      res.setHeader('Content-Type','audio/pcm');
+      const pcm = Buffer.alloc(9600);
+      for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.round(7000 * Math.sin(i / 13)), 2*i);
+      return res.end(pcm);
+    }
     if (req.url === '/v1/images/generations') {
       const input = JSON.parse(raw);
       draws.push(input);
@@ -122,7 +138,7 @@ test('official SDK connects, replies only to allowed C2C text and resumes after 
       return res.end(JSON.stringify({file_info:'test-image-info',file_uuid:'test-uuid',ttl:3600}));
     }
     replies.push({path: req.url, body: JSON.parse(raw)});
-    if (replies.at(-1).body.msg_id === '11') {
+    if (replies.at(-1).body.msg_id === '11' || (replies.at(-1).body.msg_id === '27' && replies.at(-1).body.msg_type === 7)) {
       res.statusCode = 403;
       return res.end(JSON.stringify({code:123456, message:'private-send-detail'}));
     }
@@ -303,6 +319,69 @@ test('official SDK connects, replies only to allowed C2C text and resumes after 
   await assert.rejects(engine.images.update({...settings, endpoint:'http://outside.example/v1'}));
   const changed = await engine.images.update({...settings,endpoint:'https://other.example/v1',apiKey:''});
   assert.equal(changed.hasKey,false);
+  engine.voice = await VoiceSettings.open(dir);
+  engine.snapshot = () => ({mood:1});
+  const voiceConfig = {...engine.voice.status('阿澈'), endpoint:base, model:'speaker', male:'custom-voice', apiKey:'speech-key'};
+  await engine.voice.update(voiceConfig, '阿澈');
+  engine.harnessRouting.conversation = () => ({complete:async () => '我听到了。'});
+  const voice = {content:'',attachments:[{content_type:'voice',filename:'a.silk',asr_refer_text:'你还记得我吗？'}]};
+  const beforeVoice = turns.length;
+  dispatch('outsider','21',voice);
+  dispatch('visitor','22',voice);
+  dispatch('visitor','22',voice);
+  dispatch('visitor','23',{content:'谢谢'});
+  await until(()=>replies.at(-1).body.msg_id === '23');
+  assert.deepEqual(turns.slice(beforeVoice).map(t=>t.text),['你还记得我吗？','谢谢']);
+  assert.equal(turns.at(-1).id,turns.at(-2).id);
+  assert.deepEqual(speech,[{model:'speaker',voice:'custom-voice',input:'我听到了。',speed:1.15,response_format:'pcm'}]);
+  assert.ok(requests.some(r=>r.path === '/v1/audio/speech' && r.authorization === 'Bearer speech-key'));
+  const audio = Buffer.from(uploads.at(-1).body.file_data,'base64');
+  assert.ok(isSilk(audio));
+  assert.equal(getDuration(audio),200);
+  assert.ok((await decode(audio,24000)).data.length >= 9600);
+  assert.equal(uploads.at(-1).body.file_type,3);
+  assert.equal(replies.at(-2).body.msg_type,7);
+  assert.equal(replies.at(-2).body.media.file_info,'test-image-info');
+  assert.equal(replies.at(-1).body.content,'我听到了。');
+  dispatch('visitor','24',{content:'',attachments:[{content_type:'audio/silk',url:'unused'}]});
+  await until(()=>replies.at(-1).body.msg_id === '24');
+  assert.match(replies.at(-1).body.content,/配置语音识别/);
+  assert.equal(turns.length,beforeVoice+2);
+  await engine.voice.update({...voiceConfig,mode:'both'},'阿澈');
+  dispatch('visitor','25');
+  await until(()=>replies.filter(r=>r.body.msg_id === '25').length === 2);
+  const both = replies.slice(-2).map(r=>r.body);
+  assert.equal(both[0].content,'我听到了。');
+  assert.equal(both[1].msg_type,7);
+  assert.notEqual(both[0].msg_seq,both[1].msg_seq);
+  await engine.voice.update({...voiceConfig,mode:'both',model:'unavailable'},'阿澈');
+  dispatch('visitor','26');
+  await until(()=>official.status().lastMessage.status === '语音失败，已发回原文');
+  assert.equal(replies.filter(r=>r.body.msg_id === '26').length,1);
+  assert.match(official.status().lastError,/503/);
+  await engine.voice.update({...voiceConfig,mode:'voice'},'阿澈');
+  dispatch('visitor','27');
+  await until(()=>replies.at(-1).body.msg_id === '27' && replies.at(-1).body.content === '我听到了。');
+  assert.equal(replies.at(-2).body.msg_type,7);
+  assert.equal(turns.length,beforeVoice+5);
+  const originalFetch = globalThis.fetch;
+  const cdn = 'https://multimedia.nt.qq.com.cn/test-voice';
+  let downloads = 0;
+  t.mock.method(globalThis,'fetch',(url,options) => {
+    if (String(url) !== cdn) return originalFetch(url,options);
+    downloads++;
+    assert.equal(options.headers,undefined);
+    return new Response(audio);
+  });
+  await engine.voice.update({...voiceConfig,asrEndpoint:base,asrModel:'listener',asrKey:'listen-key'},'阿澈');
+  dispatch('visitor','28',{content:'',attachments:[{content_type:'audio/silk',url:cdn}]});
+  await until(()=>replies.at(-1).body.msg_id === '28');
+  assert.equal(replies.at(-1).body.msg_type,7);
+  assert.equal(turns.at(-1).text,'上一句你说什么？');
+  assert.equal(recognized.length,1);
+  assert.match(recognized[0],/voice.wav/);
+  assert.equal(downloads,1);
+  assert.ok(requests.some(r=>r.path === '/v1/audio/transcriptions' && r.authorization === 'Bearer listen-key'));
   await official.update({action: 'disconnect'});
   assert.equal(official.status().mode, 'disabled');
   assert.equal((await managedQQ(dir)).enabled, false);

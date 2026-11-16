@@ -4,6 +4,7 @@ import { OpenAICompatible } from './llm.js';
 import { startServer } from './server.js';
 import { createQQSettings } from './qq-settings.js';
 import { ImageGeneration } from './image-generation.js';
+import { VoiceSettings } from './voice.js';
 
 export async function startRuntime(path) {
   const config = await loadConfig(path);
@@ -11,6 +12,7 @@ export async function startRuntime(path) {
   let qq;
   try {
     engine.images = await ImageGeneration.open(config.dataDir);
+    engine.voice = await VoiceSettings.open(config.dataDir);
     qq = createQQSettings(config, engine);
     const server = await startServer(config, engine, qq);
     return {engine, server, qq, async close() { await Promise.all([qq.close(), engine.stop(), server.close()]); }};

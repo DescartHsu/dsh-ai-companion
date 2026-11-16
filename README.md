@@ -15,8 +15,8 @@
 2. OpenAI 兼容 `/chat/completions`：自定义 URL、模型、环境变量密钥、超时、响应校验、停止时取消请求。
 3. 人格、边界、共享角色状态（心情、精力、信任、模拟 bpm）、定时恢复。状态规则在 `src/engine.js`，是透明启发式，不是情感识别模型。
 4. 每个身份独立保存最近 40 条对话、最多 500 条显式记忆；提示中使用最近 20 条对话和最近 20 条记忆。明确添加/删除记忆，不自动提取长期事实。原子文件替换、单进程数据锁。
-5. QQ 支持腾讯官方机器人 WebSocket 和已有 OneBot 11 HTTP 服务，两种通道都按白名单处理私聊文字。
-6. QQ 私聊可通过自定义生图 API 生成并发送图片。管理 API 仅监听 127.0.0.1；预留 Live2D、主动聊天、语音和视频的类型契约。
+5. QQ 支持腾讯官方机器人 WebSocket 和 OneBot 11 HTTP 服务，两种通道都按白名单处理私聊文字和语音。语音和文字共用角色、记忆及同一段对话。
+6. QQ 私聊可通过独立的生图和语音服务生成图片、识别语音和朗读回复。管理 API 仅监听 127.0.0.1。
 7. DSH 设置左侧的「AI伙伴」角色状态页展示本地打包的原创 3D 风格全身立绘，主人可选择男或女，选择随角色数据保存，并在下一轮对话中生效，并显示角色心情、精力、信任度和模拟心率，每 5 秒自动刷新，也可点击「刷新」手动读取。
 
 ## 先独立运行
@@ -48,7 +48,7 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-从 npm 安装已发布的 0.1.8；体验本文的 0.1.15 开发版请使用下方压缩包安装命令。
+体验本文的 0.1.16 语音功能请使用下方开发版压缩包。旧版 npm 安装示例为
 
 ```powershell
 dsh plugin --profile desktop add dsh-ai-companion@0.1.8
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add dsh-ai-companion@0.1.8
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add "./dsh-ai-companion-0.1.15.tgz"
+dsh plugin --profile desktop add "./dsh-ai-companion-0.1.16.tgz"
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
@@ -68,6 +68,17 @@ dsh plugin --profile desktop add "./dsh-ai-companion-0.1.15.tgz"
 5. 卸载：从 bundles 数组去掉本插件，再运行 `dsh plugin --profile desktop remove dsh-ai-companion` 并重启。数据独立保存，不随包卸载删除。
 
 默认数据位置 `%USERPROFILE%\.dsh\ai-companion\state.json`。先备份再修改；不要并发手工编辑。异常退出可能留下 `engine.lock`，先确认没有实例使用该目录，再手工删除锁。损坏 JSON 会拒绝启动，不自动覆盖。
+
+## QQ 私聊语音
+
+在 **设置 → AI伙伴 → 语音** 保留默认的 **跟随来信**。你打字，她回文字；你发语音，她听完后用角色音色发一条 QQ 语音。两种输入使用同一个 QQ 身份、工作区或聊天模型。语音里提出画图请求也可以收到图片。
+
+1. 在「语音合成」填写兼容 OpenAI Audio Speech 的服务地址、模型和该服务的 API Key。本机服务可填如 `http://127.0.0.1:8880/v1`，如果免密可留空 Key。服务需支持 `POST /audio/speech`，并返回 24 kHz 单声道 16 位小端 PCM 或 WAV。插件内置 QQ SILK 编码。
+2. 在角色名下填写服务商提供的音色 ID。配置按角色名保存，切换性别会使用该角色对应的音色。「随角色心情调整语速」将朗读速度调整到 0.85～1.15 倍。
+3. 官方 QQ 语音若自带转写，会直接用于对话。若希望处理没有转写的语音，或使用 OneBot，再填写兼容 `POST /audio/transcriptions` 的识别服务地址、模型和独立密钥。它接收音频文件并返回含 `text` 字段的 JSON。本机识别服务也支持回环 HTTP。
+4. 点击「保存语音设置」，下一条私聊即生效。需要固定输出时可选「仅文字」「仅语音」或「文字＋语音」。识别失败时会请你重发，合成或语音发送失败时会发回原回复文字。文字已经发出时不会因朗读失败再发一次。
+
+语音设置保存在数据目录的 `tts.private.json`。API Key 保存在这台机器上，设置页面只显示是否已保存。QQ 已提供转写时不会向识别服务传音频。合成服务仅接收当次要朗读的回复及朗读参数。
 
 ## QQ 私聊生图
 
@@ -124,7 +135,7 @@ $status.connection
 1. 配置 `qq.enabled=true`、`baseUrl`（仅允许本机 HTTP(S)）、`allowedUsers`（QQ 号字符串数组）。
 2. 如需 DSH 与自己 QQ 共享记忆，设置 `qq.ownerQQ` 为自己的 QQ 号。其他白名单账号使用独立的 `qq:<QQ号>` 身份。
 3. 在启动环境设置 `ONEBOT_ACCESS_TOKEN` 与 `ONEBOT_WEBHOOK_SECRET`，与 Bot 配置一致。Bot HTTP 上报地址为 `http://127.0.0.1:17861/onebot`，启用 secret 签名。
-4. Bot 必须以消息段数组上报纯文本消息。没有有效签名或不在白名单的私聊不会触发模型调用。
+4. Bot 以消息段数组上报文字或单个 `record` 语音段。插件可读取 QQ 音频链接，或通过本地 OneBot 的 `get_record` 获取 WAV。只有通过签名及白名单检查的私聊才会进入对话。
 5. 只在收到合法私聊后调用 `send_private_msg`。默认无主动发送、重试或广播。
 
 去重只保存在进程内 10 分钟；重启后可能重复处理。发送失败不会自动重发，避免重复消息；模型回复可能已经保存但未送达 QQ。此版本不保证跨进程 exactly-once。
@@ -170,6 +181,6 @@ Get-Content host-smoke.json
 Remove-Item Env:ELECTRON_RUN_AS_NODE
 ```
 
-`src/extensions.d.ts` 只定义扩展契约，不声称这些功能已可用。下一阶段可实现：图谱/语义记忆检索与遗忘策略、主动消息授权和静默时段、Live2D 视图、语音和媒体任务队列。V0.1 没有控制台页面、模型记忆抽取、图谱扩散或媒体生成功能。
+`src/extensions.d.ts` 定义了可选扩展契约。后续方向包括图谱记忆检索、主动消息授权和静默时段、Live2D 视图与视频生成。
 
 接口证据、边界和原始 0.1.0 测试报告见源码仓库中的 `docs/verification.md`。
