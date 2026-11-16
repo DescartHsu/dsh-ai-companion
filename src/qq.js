@@ -21,7 +21,7 @@ export class OneBot {
     for (const [k, t] of this.seen) if (Date.now()-t > 600000) this.seen.delete(k);
     if (this.seen.size > 2000) this.seen.delete(this.seen.keys().next().value);
     const id = String(event.user_id) === String(c.ownerQQ) ? this.engine.config.ownerId : `qq:${event.user_id}`;
-    const prompt = imagePrompt(text);
+    const prompt = imagePrompt(text, this.engine);
     let segment;
     if (prompt !== null) {
       const {image, text:notice} = await generateQQImage(this.engine.images, prompt, this.engine.abort.signal);

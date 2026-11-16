@@ -23,6 +23,20 @@ test('draw commands and direct requests are distinguished from ordinary chat', (
   assert.equal(imagePrompt('生成一张白猫的插画'), '白猫的插画');
 });
 
+test('companion selfie requests use the selected character while discussion stays in chat', () => {
+  const character = {characterName:'小葵',gender:'female'};
+  for (const request of ['自拍','给我自拍一张','发张自拍给我看看','小葵，能不能给我发一张你的自拍照？',
+    '我想看看你的照片','/draw 自拍','拍张照给我','自拍，背景是海边']) {
+    const prompt = imagePrompt(request,character);
+    assert.match(prompt,/小葵/,request);
+    assert.match(prompt,/女性/,request);
+  }
+  assert.match(imagePrompt('自拍，背景是海边',character),/海边/);
+  for (const request of ['不要发自拍','你会自拍吗？','自拍怎么拍才好看','你的自拍很好看','发张自拍教程给我',
+    '自拍，怎么拍好看？','给我看看别人的自拍','我昨天拍了自拍']) assert.equal(imagePrompt(request,character),null,request);
+  assert.equal(imagePrompt('/draw 宇航员在月球自拍',character),'宇航员在月球自拍');
+});
+
 test('QQ configuration accepts pairing without an allowlist entry and validates channel credentials', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'qq-config-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
@@ -262,6 +276,16 @@ test('official SDK connects, replies only to allowed C2C text and resumes after 
   await until(()=>replies.at(-1).body.msg_id === '15');
   assert.match(replies.at(-1).body.content,/HTTP 429/);
   assert.ok(!replies.at(-1).body.content.includes('secret-provider-body'));
+  engine.characterName = '阿澈';
+  engine.gender = 'male';
+  dispatch('outsider','16',{content:'自拍'});
+  dispatch('visitor','17',{content:'给我发张自拍，背景是雪山'});
+  dispatch('visitor','17',{content:'给我发张自拍，背景是雪山'});
+  await until(()=>replies.at(-1).body.msg_id === '17');
+  assert.equal(draws.length,4);
+  assert.match(draws.at(-1).prompt,/阿澈.*男性.*雪山/s);
+  assert.equal(replies.at(-1).path,'/v2/users/visitor/messages');
+  assert.equal(replies.at(-1).body.msg_type,7);
   assert.equal(turns.length,turnCount);
   await assert.rejects(engine.images.update({...settings, endpoint:'http://outside.example/v1'}));
   const changed = await engine.images.update({...settings,endpoint:'https://other.example/v1',apiKey:''});

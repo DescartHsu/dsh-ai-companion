@@ -303,7 +303,7 @@ window.__ModuleLoader__.load({
             h('button', {type:'submit', className:'ac-primary', disabled:busy}, busy ? '保存中…' : '保存生图设置')),
           notice && h('p', {role:'status'}, notice)),
         h('section', {className:'ac-card'}, h('h3', null, '在 QQ 中画图'),
-          h('p', null, '用已授权账号私聊机器人，发送「帮我画一只月光下的白猫」或「/draw 月光下的白猫」。生成完成后，图片会直接发回私聊。')));
+          h('p', null, '私聊发送「给我发张自拍」即可收到角色自拍，也可以指定场景，例如「自拍，背景是海边」。画其他内容可发送「/draw 月光下的白猫」。')));
     }
     function CharacterName({name, editable, onSaved}) {
       const [draft, setDraft] = React.useState(null);

@@ -4,12 +4,45 @@ import { randomUUID } from 'node:crypto';
 
 export class ImageError extends Error {}
 
+function companionSelfie(request, character) {
+  let value = request.trim();
+  const name = character?.characterName;
+  if (name && value.startsWith(name) && /^[，,、：:\s]/u.test(value.slice(name.length))) {
+    value = value.slice(name.length).replace(/^[，,、：:\s]+/u,'');
+  }
+  // Match the request, not a mention in e.g. “自拍怎么拍” or “不要发自拍”.
+  if (/(?:别|不用|不要)(?:再|给我)?(?:发|拍|生成|画|自拍)/u.test(value)) return null;
+  const [first, detail = ''] = value.split(/[，,：:\n]/u);
+  if (/^(?:是什么|是什么意思|怎么|如何|为什么|有哪些)/u.test(detail.trim())) return null;
+  let action = first.trim().replace(/[。！!？?~～]+$/u,'');
+  action = action.replace(/^(?:请(?:你)?|麻烦(?:你)?)/u,'')
+    .replace(/^(?:你)?(?:能不能|可不可以|可以|能)(?=给|帮|发|拍|来|自拍)/u,'')
+    .replace(/(?:可以吗|好不好|好吗|行吗|嘛|吗|吧|呗|呀|啦)$/u,'')
+    .replace(/(?:(?:发给我|给我|发我)(?:看看|看一眼|看一下|看下|看)?|(?:让我|我|来)(?:看看|看一眼|看一下|看下|看)|看看)$/u,'');
+  const subject = action.replace(/^(?:你)?(?:帮我|给我|为我)?(?:发来|发|拍|来|生成|画|传)(?:一?[张个幅])?/u,'')
+    .replace(/^(?:我想|想|给我|让我)?(?:看看|看一眼|看下|看)(?:一张)?/u,'')
+    .replace(/^(?:你)?(?:给我|帮我|去)(?=自拍)/u,'');
+  const selfie = /^(?:你(?:自己|现在)?的|你自己|自己的|你)?(?:在[^，。！？]{1,40}的)?自拍(?:照|照片)?(?:一张|一下|张)?$/u;
+  const portrait = /^你(?:自己)?的(?:照片|相片|近照)$/u;
+  if (!selfie.test(subject) && !(subject !== action && portrait.test(subject)) &&
+      !/^(?:拍(?:一张|张)照|拍照)(?:片)?$/u.test(action)) return null;
+  const appearance = character?.gender === 'male'
+    ? '男性，深色短发，米色短外套、深青色上衣和长裤'
+    : '女性，深色短发，米色短外套、深青色连衣裙';
+  return `生成一张虚拟角色${name ? '「' + name + '」' : ''}自己的手机自拍。角色立绘特征：${appearance}。自然的手持自拍视角，主体是角色本人。根据本次请求调整场景、穿搭和表情：${request}`;
+}
+
 // Commands and direct requests are handled before chat. Questions about drawing
 // and requests to generate unrelated things should still reach the chat model.
-export function imagePrompt(text) {
+export function imagePrompt(text, character) {
   const value = text.trim();
   const command = /^(?:\/draw|\/image|生图|画图)(?=$|[\s:：])\s*[:：]?\s*/iu.exec(value);
-  if (command) return value.slice(command[0].length).trim();
+  if (command) {
+    const prompt = value.slice(command[0].length).trim();
+    return companionSelfie(prompt, character) ?? prompt;
+  }
+  const selfie = companionSelfie(value, character);
+  if (selfie) return selfie;
   const draw = /^(?:请(?:你)?|麻烦你)?(?:帮我|给我|为我)?(?:绘制|画)(?:一下|一幅|一张|一个|一只|一条|一座|一朵|幅|张|个|只)\s*/u.exec(value);
   if (draw) return value.slice(draw[0].length).trim();
   const request = /^(?:请(?:你)?(?:帮我|给我|为我)?|麻烦你|帮我|给我|为我)(?:绘制|画)\s*(.+)$/su.exec(value);

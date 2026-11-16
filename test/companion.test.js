@@ -135,6 +135,9 @@ test('OneBot sends a generated image as an image segment once to the requesting 
   await bot.receive({...event,user_id:456}); await bot.receive(event); await bot.receive(event);
   assert.deepEqual(generated,['猫']);
   assert.deepEqual(outgoing,[{user_id:123,message:[{type:'image',data:{file:'base64://dGVzdA=='}}]}]);
+  await bot.receive({...event,message_id:13,message:[{type:'text',data:{text:'自拍'}}]});
+  assert.match(generated[1],/澜.*手机自拍.*女性/s);
+  assert.equal(outgoing[1].message[0].type,'image');
 });
 test('authenticated local API, no browser origin, memory CRUD and QQ HMAC',async t=>{
   const {config,engine}=await fixture(t);process.env.COMPANION_QQ_SECRET='secret';config.qq={enabled:true,allowedUsers:['123'],secretEnv:'COMPANION_QQ_SECRET'};

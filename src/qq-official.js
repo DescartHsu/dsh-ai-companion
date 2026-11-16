@@ -72,7 +72,7 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
     async function respond() {
       let text;
       let image;
-      const prompt = imagePrompt(content);
+      const prompt = imagePrompt(content, engine);
       const target = {scope: 'c2c', targetId: senderId, msgId: messageId};
       if (content.trim().toLowerCase() === '/ping') {
         text = 'QQ 收发正常。';
