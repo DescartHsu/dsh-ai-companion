@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { QQBot } from '@tencent-connect/qqbot-nodejs';
 import { QQSessionError } from './qq-harness.js';
-import { generateQQImage, imagePrompt } from './image-generation.js';
+import { QQImageConversations } from './qq-image-conversation.js';
 
 function replyProblem(error, harness) {
   if (error instanceof QQSessionError) return error.message;
@@ -25,6 +25,7 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
   const controller = new AbortController();
   const seen = new Map();
   const tasks = new Set();
+  const conversations = new QQImageConversations();
   let connection = 'connecting';
   const newPairingCode = () => randomBytes(8).toString('hex');
   let pairingCode = newPairingCode();
@@ -72,32 +73,25 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
     async function respond() {
       let text;
       let image;
-      const prompt = imagePrompt(content, engine);
+      if (controller.signal.aborted) return;
       const target = {scope: 'c2c', targetId: senderId, msgId: messageId};
       if (content.trim().toLowerCase() === '/ping') {
         text = 'QQ 收发正常。';
-      } else if (prompt !== null) {
-        activity.status = '正在生成图片';
-        if (controller.signal.aborted) return;
-        try {
-          const result = await generateQQImage(engine.images, prompt, controller.signal);
-          image = result.image;
-          text = result.text;
-          if (result.failed) activity.error = text;
-        } catch (error) {
-          if (controller.signal.aborted) return;
-          throw error;
-        }
       } else {
         const harness = config.harness;
         activity.status = harness ? '正在等待 DSH 回复' : '正在等待 AI伙伴回复';
         try {
-          let llm;
-          if (harness) {
-            if (!engine.harnessRouting) throw new QQSessionError('DSH 会话服务尚未就绪。');
-            llm = engine.harnessRouting.conversation(harness, config.appId, senderId, controller.signal);
-          }
-          text = (await engine.chat(identity, content, llm)).reply;
+          const result = await conversations.reply(senderId, content, engine, controller.signal, instruction => {
+            let llm;
+            if (harness) {
+              if (!engine.harnessRouting) throw new QQSessionError('DSH 会话服务尚未就绪。');
+              llm = engine.harnessRouting.conversation(harness, config.appId, senderId, controller.signal);
+            }
+            return engine.chat(identity, content, llm, instruction);
+          }, () => { activity.status = '正在生成图片'; });
+          image = result.image;
+          text = result.text;
+          if (result.failed) activity.error = text;
         } catch (error) {
           activity.error = replyProblem(error, harness);
           text = '收到你的消息了，这次没能完成回复。请稍后重试，详情可在 DSH 的「AI伙伴 → QQ Bot」查看。';
@@ -120,7 +114,7 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
         }
       }
     }
-    const task = respond();
+    const task = content.trim().toLowerCase() === '/ping' ? respond() : conversations.run(senderId, respond);
     tasks.add(task);
     return task.finally(() => tasks.delete(task));
   }

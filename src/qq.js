@@ -1,11 +1,12 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { generateQQImage, imagePrompt } from './image-generation.js';
+import { QQImageConversations } from './qq-image-conversation.js';
 
 export function verifySignature(raw, signature, secret) {
   const expected = 'sha1=' + createHmac('sha1', secret).update(raw).digest('hex');
   return typeof signature === 'string' && Buffer.byteLength(signature) === expected.length && timingSafeEqual(Buffer.from(expected), Buffer.from(signature));
 }
 export class OneBot {
+  conversations = new QQImageConversations();
   constructor(config, engine, request = fetch) { this.config = config; this.engine = engine; this.request = request; this.seen = new Map(); }
   async receive(event) {
     const c = this.config;
@@ -21,19 +22,20 @@ export class OneBot {
     for (const [k, t] of this.seen) if (Date.now()-t > 600000) this.seen.delete(k);
     if (this.seen.size > 2000) this.seen.delete(this.seen.keys().next().value);
     const id = String(event.user_id) === String(c.ownerQQ) ? this.engine.config.ownerId : `qq:${event.user_id}`;
-    const prompt = imagePrompt(text, this.engine);
-    let segment;
-    if (prompt !== null) {
-      const {image, text:notice} = await generateQQImage(this.engine.images, prompt, this.engine.abort.signal);
-      segment = image ? {type:'image', data:{file:image.url ?? 'base64://' + image.buffer.toString('base64')}}
-        : {type:'text', data:{text:notice}};
-    } else {
-      const {reply} = await this.engine.chat(id, text);
-      segment = {type:'text', data:{text:reply}};
-    }
+    const peer = event.self_id + ':' + event.user_id;
+    return this.conversations.run(peer, async () => {
+      const result = await this.conversations.reply(peer, text, this.engine, this.engine.abort.signal,
+        note => this.engine.chat(id, text, undefined, note));
+      const segment = result.image ? {type:'image', data:{file:result.image.url ?? 'base64://' + result.image.buffer.toString('base64')}}
+        : {type:'text', data:{text:result.text}};
+      return this.send(event.user_id, segment);
+    });
+  }
+  async send(userId, segment) {
+    const c = this.config;
     const r = await this.request(`${c.baseUrl.replace(/\/$/,'')}/send_private_msg`, {
       method:'POST', headers:{Authorization:`Bearer ${process.env[c.tokenEnv]}`, 'Content-Type':'application/json'},
-      body:JSON.stringify({user_id:event.user_id, message:[segment]}),
+      body:JSON.stringify({user_id:userId, message:[segment]}),
       signal:AbortSignal.any([this.engine.abort.signal, AbortSignal.timeout(15000)])
     });
     if (!r.ok) throw new Error(`OneBot HTTP ${r.status}`);

@@ -139,6 +139,39 @@ test('OneBot sends a generated image as an image segment once to the requesting 
   assert.match(generated[1],/澜.*手机自拍.*女性/s);
   assert.equal(outgoing[1].message[0].type,'image');
 });
+test('QQ follow-ups use chat context, the pending offer or the exact prior image for the same private chat',async t=>{
+  const {engine} = await fixture(t, {async complete(messages) {
+    const text = messages.at(-1).content;
+    assert.match(messages[0].content,/qq_image/);
+    if (text === '雪山上有一座灯塔') return '雪地里的灯塔很适合水彩。';
+    if (text === '下一张呢') return '我可以给你画一张夜色里的海港。';
+    if (messages.some(m=>m.content === '雪山上有一座灯塔')) return '{"qq_image":"雪山上的灯塔，水彩"}';
+    return '想看什么图？';
+  }});
+  const prompts = [];
+  engine.images = {async generate(prompt) { prompts.push(prompt); return {buffer:Buffer.from(prompt)}; }};
+  const sent = [];
+  const bot = new OneBot({baseUrl:'http://localhost:3000',allowedUsers:['123','456']},engine,async (_url,opts)=>{
+    sent.push(JSON.parse(opts.body).message[0]); return Response.json({status:'ok',retcode:0});
+  });
+  let seq=0;
+  function say(text, user = 123) {
+    return bot.receive({post_type:'message',message_type:'private',self_id:999,user_id:user,message_id:++seq,
+      time:Date.now()/1000,message:[{type:'text',data:{text}}]});
+  }
+  await Promise.all([say('雪山上有一座灯塔'),say('图呢？'),say('图片呢')]);
+  assert.deepEqual(prompts,['雪山上的灯塔，水彩']);
+  assert.deepEqual(sent.map(s=>s.type),['text','image','image']);
+  assert.deepEqual(sent[1],sent[2]);
+  await say('图呢？',456);
+  assert.match(sent.at(-1).data.text,/想看哪张图/);
+  assert.equal(prompts.length,1);
+  await say('下一张呢');
+  await say('图呢');
+  assert.equal(prompts.at(-1),'夜色里的海港');
+  await say('换成水彩风格');
+  assert.match(prompts.at(-1),/夜色里的海港.*换成水彩风格/s);
+});
 test('authenticated local API, no browser origin, memory CRUD and QQ HMAC',async t=>{
   const {config,engine}=await fixture(t);process.env.COMPANION_QQ_SECRET='secret';config.qq={enabled:true,allowedUsers:['123'],secretEnv:'COMPANION_QQ_SECRET'};
   const server=await startServer(config,engine);t.after(()=>server.close());const url=`http://127.0.0.1:${server.port}`;

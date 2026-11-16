@@ -48,7 +48,7 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-从 npm 安装已发布的 0.1.8；体验本文的 0.1.14 开发版请使用下方压缩包安装命令。
+从 npm 安装已发布的 0.1.8；体验本文的 0.1.15 开发版请使用下方压缩包安装命令。
 
 ```powershell
 dsh plugin --profile desktop add dsh-ai-companion@0.1.8
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add dsh-ai-companion@0.1.8
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add "./dsh-ai-companion-0.1.14.tgz"
+dsh plugin --profile desktop add "./dsh-ai-companion-0.1.15.tgz"
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
@@ -76,6 +76,8 @@ dsh plugin --profile desktop add "./dsh-ai-companion-0.1.14.tgz"
 用已授权账号私聊机器人，发送 `/draw 月光下的一只白猫，水彩风格`，或直接说「帮我画一张雪山日出」。成功后，官方 QQ Bot 和 OneBot 都会把图片发回原私聊。接口应在 `data[0].b64_json` 中返回 PNG、JPEG 或 WebP，或在 `data[0].url` 中返回 QQ 可访问的 HTTPS 图片链接。普通聊天继续使用已有的工作区或聊天模型。
 
 角色自拍可以直接发「自拍」「给我发张自拍」或「自拍，背景是海边」。插件将当前角色名、所选性别与对应立绘的外观描述加入生图提示词。具体画面由配置的生图模型生成。
+
+可以接着问「图呢？」。如果刚生成过图，机器人会在同一私聊补发最近的原图；如果只讨论过要画的内容，会结合对话确定画面后生成。发「换成水彩风格」可以按上一张的描述再画一张。原图仅临时缓存在内存中，重启插件后清空；每个 QQ 私聊独立。
 
 只有 DSH 主人可以管理接口。密钥保存在插件数据目录的 `image-api.private.json` 中；界面仅显示密钥是否已保存。请勿分享这个文件。更换接口地址时，应重新填写该接口的密钥。
 
