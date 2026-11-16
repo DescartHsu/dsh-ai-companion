@@ -259,6 +259,52 @@ window.__ModuleLoader__.load({
                 h('ul', null, ...qq.allowedUsers.map(id => h('li', {key: id}, id, id === qq.ownerOpenId && ' · 与主人共享记忆'))))),
             notice && h('p', {role: 'status'}, notice)));
     }
+    function ImageSettings({settings, refresh}) {
+      const [draft, setDraft] = React.useState(null);
+      const [key, setKey] = React.useState('');
+      const [busy, setBusy] = React.useState(false);
+      const [notice, setNotice] = React.useState('');
+      const value = draft ?? settings;
+      function change(field, update) {
+        setDraft({...value, [field]:update});
+        setNotice('');
+      }
+      async function save(event) {
+        event.preventDefault();
+        setBusy(true);
+        setNotice('');
+        try {
+          const res = await fetch('/api/ai-companion/images', {method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({enabled:value.enabled, endpoint:value.endpoint, model:value.model, apiKey:key})});
+          const saved = await res.json();
+          if (!res.ok) throw new Error(saved.error || '保存失败，请重试。');
+          setDraft(saved);
+          setKey('');
+          setNotice(saved.enabled ? '已启用，可在 QQ 私聊发送画图请求。' : '生图已停用。');
+          refresh();
+        } catch (error) { setNotice(error.message || '保存失败，请重试。'); }
+        finally { setBusy(false); }
+      }
+      return h('section', {className:'ac-qq'},
+        h('form', {className:'ac-card', 'aria-label':'生图设置', onSubmit:save},
+          h('header', {className:'ac-section-head'}, h('h3', null, '生图 API'),
+            h('label', {className:'ac-check'}, h('input', {type:'checkbox', checked:value.enabled, disabled:busy,
+              onChange:e=>change('enabled',e.target.checked)}), '启用 QQ 生图')),
+          h('div', {className:'ac-fields'},
+            h('label', {className:'ac-field', style:{gridColumn:'1 / -1'}}, 'API 地址', h('input', {type:'url', required:value.enabled,
+              placeholder:'https://你的服务地址/v1/images/generations', value:value.endpoint, disabled:busy,
+              onChange:e=>change('endpoint',e.target.value)})),
+            h('label', {className:'ac-field'}, '生图模型', h('input', {required:value.enabled, value:value.model, disabled:busy,
+              placeholder:'填写服务商提供的模型 ID', onChange:e=>change('model',e.target.value)})),
+            h('label', {className:'ac-field'}, 'API Key', h('input', {type:'password', autoComplete:'new-password', value:key, disabled:busy,
+              placeholder:value.hasKey && value.endpoint === settings.endpoint ? '已保存，留空沿用' : '填写密钥，本机免密服务可留空',
+              onChange:e=>{setKey(e.target.value); setNotice('');}}))),
+          h('footer', {className:'ac-form-foot'}, h('small', null, '使用兼容 OpenAI Images 的接口。'),
+            h('button', {type:'submit', className:'ac-primary', disabled:busy}, busy ? '保存中…' : '保存生图设置')),
+          notice && h('p', {role:'status'}, notice)),
+        h('section', {className:'ac-card'}, h('h3', null, '在 QQ 中画图'),
+          h('p', null, '用已授权账号私聊机器人，发送「帮我画一只月光下的白猫」或「/draw 月光下的白猫」。生成完成后，图片会直接发回私聊。')));
+    }
     function CharacterName({name, editable, onSaved}) {
       const [draft, setDraft] = React.useState(null);
       const [saving, setSaving] = React.useState(false);
@@ -352,11 +398,12 @@ window.__ModuleLoader__.load({
             style: {padding: '6px 14px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l2, #8886)',
               background: 'transparent', color: 'inherit', cursor: 'pointer'}}, busy ? '刷新中…' : '刷新')),
         h('nav', {'aria-label': 'AI伙伴功能', className: 'ac-tabs'},
-          ...['角色状态', 'QQ Bot'].map(label => h('button', {key: label, type: 'button', 'aria-pressed': tab === label,
+          ...['角色状态', 'QQ Bot', '生图'].map(label => h('button', {key: label, type: 'button', 'aria-pressed': tab === label,
             onClick: () => setTab(label)}, label))),
         error && h('p', {role: 'alert'}, error),
         !data && !error && h('p', {role: 'status', style: secondary}, '正在读取角色状态…'),
         tab === 'QQ Bot' && data && (data.qq ? h(QQPanel, {qq: data.qq, refresh, pickDirectory}) : h('p', null, '需要 DSH 主人权限才能管理 QQ Bot。')),
+        tab === '生图' && data && (data.images ? h(ImageSettings, {settings:data.images, refresh}) : h('p', null, '需要 DSH 主人权限才能管理生图 API。')),
         tab === '角色状态' && data && h('div', {className: 'ac-profile'},
           h('img', {src: data.gender === 'male' ? '/api/ai-companion/character-male.webp' : '/api/ai-companion/character.webp',
             alt: data.name + '的' + (data.gender === 'male' ? '男性' : '女性') + '角色立绘', width:800, height:1000}),

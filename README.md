@@ -16,7 +16,7 @@
 3. 人格、边界、共享角色状态（心情、精力、信任、模拟 bpm）、定时恢复。状态规则在 `src/engine.js`，是透明启发式，不是情感识别模型。
 4. 每个身份独立保存最近 40 条对话、最多 500 条显式记忆；提示中使用最近 20 条对话和最近 20 条记忆。明确添加/删除记忆，不自动提取长期事实。原子文件替换、单进程数据锁。
 5. QQ 支持腾讯官方机器人 WebSocket 和已有 OneBot 11 HTTP 服务，两种通道都按白名单处理私聊文字。
-6. 仅监听 127.0.0.1 的带令牌管理 API；预留 Live2D、主动聊天、语音、生图和视频的类型契约。
+6. QQ 私聊可通过自定义生图 API 生成并发送图片。管理 API 仅监听 127.0.0.1；预留 Live2D、主动聊天、语音和视频的类型契约。
 7. DSH 设置左侧的「AI伙伴」角色状态页展示本地打包的原创 3D 风格全身立绘，主人可选择男或女，选择随角色数据保存，并在下一轮对话中生效，并显示角色心情、精力、信任度和模拟心率，每 5 秒自动刷新，也可点击「刷新」手动读取。
 
 ## 先独立运行
@@ -48,7 +48,7 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-从 npm 安装已发布的 0.1.8；体验本文的 0.1.12 开发版请使用下方压缩包安装命令。
+从 npm 安装已发布的 0.1.8；体验本文的 0.1.13 开发版请使用下方压缩包安装命令。
 
 ```powershell
 dsh plugin --profile desktop add dsh-ai-companion@0.1.8
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add dsh-ai-companion@0.1.8
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add "./dsh-ai-companion-0.1.12.tgz"
+dsh plugin --profile desktop add "./dsh-ai-companion-0.1.13.tgz"
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
@@ -68,6 +68,14 @@ dsh plugin --profile desktop add "./dsh-ai-companion-0.1.12.tgz"
 5. 卸载：从 bundles 数组去掉本插件，再运行 `dsh plugin --profile desktop remove dsh-ai-companion` 并重启。数据独立保存，不随包卸载删除。
 
 默认数据位置 `%USERPROFILE%\.dsh\ai-companion\state.json`。先备份再修改；不要并发手工编辑。异常退出可能留下 `engine.lock`，先确认没有实例使用该目录，再手工删除锁。损坏 JSON 会拒绝启动，不自动覆盖。
+
+## QQ 私聊生图
+
+打开 **设置 → AI伙伴 → 生图**，勾选「启用 QQ 生图」。填写生图 API 地址、服务商提供的生图模型 ID 和 API Key，再点「保存生图设置」。支持 OpenAI Images 兼容的同步接口，可填写完整生成地址或以 `/v1` 结尾的基础地址。本机免密服务可留空密钥。配置即时生效，重启后保留。
+
+用已授权账号私聊机器人，发送 `/draw 月光下的一只白猫，水彩风格`，或直接说「帮我画一张雪山日出」。成功后，官方 QQ Bot 和 OneBot 都会把图片发回原私聊。接口应在 `data[0].b64_json` 中返回 PNG、JPEG 或 WebP，或在 `data[0].url` 中返回 QQ 可访问的 HTTPS 图片链接。普通聊天继续使用已有的工作区或聊天模型。
+
+只有 DSH 主人可以管理接口。密钥保存在插件数据目录的 `image-api.private.json` 中；界面仅显示密钥是否已保存。请勿分享这个文件。更换接口地址时，应重新填写该接口的密钥。
 
 ## QQ 官方机器人私聊
 

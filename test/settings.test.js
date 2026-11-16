@@ -45,7 +45,8 @@ test('desktop QQ settings accept only owner JSON actions and hide pairing detail
   registerSettings({inject(_deps, apply) {apply({
     connection: {requestRejection: () => undefined, admit: () => ({peer: {principal: {kind}}})},
     effect: fn => fn(), webServer: {register: route => routes.set(route.path, route)}
-  });}}, {characterName:'澜', setCharacterName:async name => name, snapshot: () => ({})}, {
+  });}}, {characterName:'澜', setCharacterName:async name => name, snapshot: () => ({}),
+    images:{status:()=>({hasKey:true}), update:async ()=>({hasKey:true})}}, {
     status: () => ({pairingCode: 'owner-only'}), update: async input => {updates.push(input); return {mode: 'official'};}
   });
   const res = {writeHead(code) {this.code = code;}, end(body) {this.body = JSON.parse(body);}};
@@ -56,9 +57,12 @@ test('desktop QQ settings accept only owner JSON actions and hide pairing detail
   };
   routes.get('/api/ai-companion/status').handler({method: 'GET'}, res);
   assert.equal(res.body.qq, undefined);
+  assert.equal(res.body.images, undefined);
+  assert.equal(await post('{}','application/json','/api/ai-companion/images'),403);
   assert.equal(await post('{}'), 403);
   assert.equal(await post('{"name":"小葵"}','application/json','/api/ai-companion/name'), 403);
   kind = 'owner';
+  assert.equal(await post('{}','application/json','/api/ai-companion/images'),200);
   assert.equal(await post('{"name":"小葵"}','application/json','/api/ai-companion/name'), 200);
   assert.equal(res.body.name,'小葵');
   assert.equal(await post('{}', 'text/plain'), 415);
@@ -83,12 +87,19 @@ test('settings navigation mounts a live state page with refresh, error feedback 
   let signal;
   const actions = [];
   let characterName = '澜';
+  let imageConfig = {enabled:false,endpoint:'https://image.example/v1',model:'my-model',hasKey:false};
   const sandbox = {
     window: {__ModuleLoader__: {load(value) { module = value.factory(() => React); }}},
     AbortController, AbortSignal,
     setInterval(callback) { timers.add(callback); return callback; },
     clearInterval(callback) { timers.delete(callback); },
     async fetch(path, options) {
+      if (path === '/api/ai-companion/images') {
+        const {enabled,endpoint,model,apiKey} = JSON.parse(options.body);
+        assert.equal(apiKey,'new-image-key');
+        imageConfig = {enabled,endpoint,model,hasKey:true};
+        return {ok:true,json:async()=>imageConfig};
+      }
       if (path === '/api/ai-companion/name') {
         characterName = JSON.parse(options.body).name;
         return {ok:true, json:async () => ({name:characterName})};
@@ -107,7 +118,7 @@ test('settings navigation mounts a live state page with refresh, error feedback 
       signal = options.signal;
       calls++;
       return {ok: !fail, json: async () => ({
-        name:characterName, version:metadata.version, canEditName:true, state: {mood: 0, energy: 81.3, trust: 0, bpm: 73},
+        name:characterName, version:metadata.version, canEditName:true, images:imageConfig, state: {mood: 0, energy: 81.3, trust: 0, bpm: 73},
         qq: {mode: 'official', appId: '123', harnessAvailable:true, hasSecret: true, allowedUsers: [], connection: 'connected',
           pairingCode: 'test-code', pairedOpenId: 'visitor'}
       })};
@@ -150,6 +161,17 @@ test('settings navigation mounts a live state page with refresh, error feedback 
     await act(async () => button('保存名字').click());
     assert.equal(characterName,'小葵');
     assert.equal(dom.window.document.querySelector('.ac-profile-name h3').textContent,'小葵');
+    await act(async () => button('生图').click());
+    const key = dom.window.document.querySelector('input[type=password]');
+    await act(async () => {
+      dom.window.document.querySelector('input[type=checkbox]').click();
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value').set.call(key,'new-image-key');
+      key.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+    });
+    await act(async () => button('保存生图设置').click());
+    assert.equal(imageConfig.enabled,true);
+    assert.equal(key.value,'');
+    await act(async () => button('角色状态').click());
     assert.ok(!text.includes('QQ Bot 接入'));
     assert.equal(dom.window.document.querySelector('form'), null);
     await act(async () => button('QQ Bot').click());

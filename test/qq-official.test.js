@@ -12,6 +12,16 @@ import { startOfficialQQ } from '../src/qq-official.js';
 import { createQQSettings, managedQQ } from '../src/qq-settings.js';
 import { startServer } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
+import { ImageGeneration, imagePrompt } from '../src/image-generation.js';
+
+test('draw commands and direct requests are distinguished from ordinary chat', () => {
+  for (const text of ['你会画图吗？','不想画一只猫','生成一张表格','/drawer']) assert.equal(imagePrompt(text),null);
+  assert.equal(imagePrompt('/draw'), '');
+  assert.equal(imagePrompt('生图：月光下的白猫'), '月光下的白猫');
+  assert.equal(imagePrompt('请帮我画一只猫'), '猫');
+  assert.equal(imagePrompt('生成一张图片：白猫'), '白猫');
+  assert.equal(imagePrompt('生成一张白猫的插画'), '白猫的插画');
+});
 
 test('QQ configuration accepts pairing without an allowlist entry and validates channel credentials', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'qq-config-'));
@@ -77,6 +87,9 @@ test('QR login rotates and cancels attempts, then saves only confirmed credentia
 test('official SDK connects, replies only to allowed C2C text and resumes after disconnection', async t => {
   const requests = [];
   const replies = [];
+  const draws = [];
+  const uploads = [];
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
   const http = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -84,6 +97,16 @@ test('official SDK connects, replies only to allowed C2C text and resumes after 
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/app/getAppAccessToken') return res.end(JSON.stringify({access_token: 'local-token', expires_in: 3600}));
     if (req.url === '/gateway') return res.end(JSON.stringify({url: 'ws://127.0.0.1:' + http.address().port}));
+    if (req.url === '/v1/images/generations') {
+      const input = JSON.parse(raw);
+      draws.push(input);
+      if (input.prompt === '拒绝') {res.statusCode = 429; return res.end('secret-provider-body');}
+      return res.end(JSON.stringify({data:[input.prompt === '风景' ? {url:'https://images.example/landscape.png'} : {b64_json:png}]}));
+    }
+    if (req.url.endsWith('/files')) {
+      uploads.push({path:req.url, body:JSON.parse(raw)});
+      return res.end(JSON.stringify({file_info:'test-image-info',file_uuid:'test-uuid',ttl:3600}));
+    }
     replies.push({path: req.url, body: JSON.parse(raw)});
     if (replies.at(-1).body.msg_id === '11') {
       res.statusCode = 403;
@@ -213,6 +236,36 @@ test('official SDK connects, replies only to allowed C2C text and resumes after 
   await until(() => official.status().lastMessage.status === '发回 QQ 失败');
   assert.match(official.status().lastError, /HTTP 403.*123456/);
   assert.ok(!JSON.stringify(official.status()).includes('private-send-detail'));
+  const images = await ImageGeneration.open(dir);
+  const settings = {enabled:true, endpoint:base + '/v1', model:'test-image-model', apiKey:'test-image-key'};
+  await images.update(settings);
+  const saved = await images.update({...settings, apiKey:''});
+  assert.equal(saved.endpoint, base + '/v1/images/generations');
+  assert.equal(saved.hasKey,true);
+  assert.ok(!JSON.stringify(saved).includes('test-image-key'));
+  engine.images = await ImageGeneration.open(dir);
+  dispatch('outsider','12',{content:'/draw ignored'});
+  dispatch('visitor','13',{content:'帮我画一只猫'});
+  dispatch('visitor','13',{content:'帮我画一只猫'});
+  await until(() => official.status().lastMessage.status === '图片已发回 QQ');
+  assert.deepEqual(draws,[{prompt:'猫',model:'test-image-model',n:1}]);
+  assert.ok(requests.some(req=>req.path==='/v1/images/generations' && req.authorization==='Bearer test-image-key'));
+  assert.equal(uploads[0].path,'/v2/users/visitor/files');
+  assert.equal(uploads[0].body.file_data,png);
+  assert.equal(replies.at(-1).body.msg_id,'13');
+  assert.equal(replies.at(-1).body.msg_type,7);
+  assert.deepEqual(replies.at(-1).body.media,{file_info:'test-image-info'});
+  dispatch('visitor','14',{content:'/draw 风景'});
+  await until(()=>replies.at(-1).body.msg_id === '14');
+  assert.equal(uploads[1].body.url,'https://images.example/landscape.png');
+  dispatch('visitor','15',{content:'/draw 拒绝'});
+  await until(()=>replies.at(-1).body.msg_id === '15');
+  assert.match(replies.at(-1).body.content,/HTTP 429/);
+  assert.ok(!replies.at(-1).body.content.includes('secret-provider-body'));
+  assert.equal(turns.length,turnCount);
+  await assert.rejects(engine.images.update({...settings, endpoint:'http://outside.example/v1'}));
+  const changed = await engine.images.update({...settings,endpoint:'https://other.example/v1',apiKey:''});
+  assert.equal(changed.hasKey,false);
   await official.update({action: 'disconnect'});
   assert.equal(official.status().mode, 'disabled');
   assert.equal((await managedQQ(dir)).enabled, false);

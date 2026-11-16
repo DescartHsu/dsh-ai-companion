@@ -122,6 +122,20 @@ test('OneBot signature, allowlist, shared owner identity, literal text and dedup
   assert.deepEqual(await q.receive({...event,message_type:'group'}),{ignored:true});
   assert.deepEqual(await q.receive(event),{sent:true});assert.deepEqual(await q.receive(event),{duplicate:true}); assert.equal(sends,1);assert.equal(engine.user('owner').history.length,2);
 });
+test('OneBot sends a generated image as an image segment once to the requesting QQ', async t => {
+  const {engine} = await fixture(t);
+  const generated = [];
+  engine.images = {async generate(prompt) {generated.push(prompt);return {buffer:Buffer.from('test')};}};
+  const outgoing = [];
+  const bot = new OneBot({baseUrl:'http://localhost:3000',allowedUsers:['123']},engine,async (_url,opts) => {
+    outgoing.push(JSON.parse(opts.body)); return Response.json({status:'ok',retcode:0});
+  });
+  const event = {post_type:'message',message_type:'private',self_id:999,user_id:123,message_id:12,time:Date.now()/1000,
+    message:[{type:'text',data:{text:'生图：猫'}}]};
+  await bot.receive({...event,user_id:456}); await bot.receive(event); await bot.receive(event);
+  assert.deepEqual(generated,['猫']);
+  assert.deepEqual(outgoing,[{user_id:123,message:[{type:'image',data:{file:'base64://dGVzdA=='}}]}]);
+});
 test('authenticated local API, no browser origin, memory CRUD and QQ HMAC',async t=>{
   const {config,engine}=await fixture(t);process.env.COMPANION_QQ_SECRET='secret';config.qq={enabled:true,allowedUsers:['123'],secretEnv:'COMPANION_QQ_SECRET'};
   const server=await startServer(config,engine);t.after(()=>server.close());const url=`http://127.0.0.1:${server.port}`;

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { QQBot } from '@tencent-connect/qqbot-nodejs';
 import { QQSessionError } from './qq-harness.js';
+import { generateQQImage, imagePrompt } from './image-generation.js';
 
 function replyProblem(error, harness) {
   if (error instanceof QQSessionError) return error.message;
@@ -70,8 +71,23 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
       : 'qqbot:' + createHash('sha256').update(config.appId + ':' + senderId).digest('hex');
     async function respond() {
       let text;
+      let image;
+      const prompt = imagePrompt(content);
+      const target = {scope: 'c2c', targetId: senderId, msgId: messageId};
       if (content.trim().toLowerCase() === '/ping') {
         text = 'QQ 收发正常。';
+      } else if (prompt !== null) {
+        activity.status = '正在生成图片';
+        if (controller.signal.aborted) return;
+        try {
+          const result = await generateQQImage(engine.images, prompt, controller.signal);
+          image = result.image;
+          text = result.text;
+          if (result.failed) activity.error = text;
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          throw error;
+        }
       } else {
         const harness = config.harness;
         activity.status = harness ? '正在等待 DSH 回复' : '正在等待 AI伙伴回复';
@@ -90,14 +106,18 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
       if (controller.signal.aborted) return;
       activity.status = '正在发回 QQ';
       try {
-        await bot.sendText({scope: 'c2c', targetId: senderId, msgId: messageId}, text);
-        activity.status = activity.error ? '已将失败提示发回 QQ' : '已发回 QQ';
+        if (image) await bot.sendImage(target, image);
+        else await bot.sendText(target, text);
+        activity.status = image ? '图片已发回 QQ' : activity.error ? '已将失败提示发回 QQ' : '已发回 QQ';
       } catch (error) {
         const codes = [];
         if (Number.isInteger(error?.httpStatus)) codes.push('HTTP ' + error.httpStatus);
         if (Number.isInteger(error?.bizCode)) codes.push('QQ 错误码 ' + error.bizCode);
         activity.status = '发回 QQ 失败';
         activity.error = [activity.error, 'QQ 消息发送失败' + (codes.length ? '（' + codes.join('，') + '）' : '') + '。'].filter(Boolean).join(' ');
+        if (image && !controller.signal.aborted) {
+          await bot.sendText(target, '图片已生成，但未能确认 QQ 送达。请在「AI伙伴 → QQ Bot」查看发送状态。').catch(() => {});
+        }
       }
     }
     const task = respond();
