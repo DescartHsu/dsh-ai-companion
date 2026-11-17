@@ -48,7 +48,7 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-体验本文的 0.1.19 开发版请使用下方压缩包。旧版 npm 安装示例为
+体验本文的 0.1.20 开发版请使用下方压缩包。旧版 npm 安装示例为
 
 ```powershell
 dsh plugin --profile desktop add dsh-ai-companion@0.1.8
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add dsh-ai-companion@0.1.8
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add "./dsh-ai-companion-0.1.19.tgz"
+dsh plugin --profile desktop add "./dsh-ai-companion-0.1.20.tgz"
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
@@ -82,7 +82,9 @@ dsh plugin --profile desktop add "./dsh-ai-companion-0.1.19.tgz"
 
 Fish Audio 模式将模型放入 `model` 请求头，发送 `text`、`reference_id` 和 `prosody.speed`，请求 24 kHz WAV，再转换成 QQ SILK 语音。已有配置默认使用 OpenAI 兼容模式，升级后需手动选择 Fish Audio 并保存。接口参数依据 [Fish Audio 官方文档](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech)。
 
-语音设置保存在数据目录的 `tts.private.json`。API Key 保存在这台机器上，设置页面只显示是否已保存。QQ 已提供转写时不会向识别服务传音频。合成服务仅接收当次要朗读的回复及朗读参数。
+遇到只回文字时，在语音页点击「保存并试听」。它会保存当前设置，用当前角色音色合成一小段测试语音，经过 QQ SILK 转换后供页面播放。测试会调用已配置的 TTS 服务，费用按服务商规则计算。试听成功后，再发一条 QQ 语音，查看同页的「语音处理状态」和「最近私聊」。页面会显示来信类型、实际使用的服务和模型，以及合成、转换、QQ 发送或文字回退的结果。HTTP 状态码、QQ 错误码和常见网络错误码会显示在此处。
+
+语音设置保存在数据目录的 `tts.private.json`。API Key 保存在这台机器上，设置页面只显示是否已保存。处理状态仅保存在当前运行实例内，不包含聊天原文和密钥。QQ 已提供转写时不会向识别服务传音频。合成服务仅接收当次要朗读的回复及朗读参数。
 
 ## QQ 私聊生图
 

@@ -56,6 +56,7 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
     const attachments = message.attachments ?? [];
     const single = attachments.length === 1 ? attachments[0] : null;
     const audio = single && (isVoiceAttachment(single) || single.voice_wav_url || single.asr_refer_text) ? single : null;
+    activity.inputType = audio ? '语音' : attachments.length ? '其他附件' : '文字';
     if (!attachments.length && typeof content === 'string' && /^\/pair(?:\s|$)/.test(content)) {
       activity.status = '配对码不匹配，请使用页面上的当前配对码';
       if (content.trim() === '/pair ' + pairingCode) {

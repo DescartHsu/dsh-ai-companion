@@ -24,7 +24,21 @@ function audioEndpoint(value, method) {
   return url.href;
 }
 
-async function synthesize(config, text, voice, speed, signal) {
+function voiceProblem(error, stage) {
+  if (error instanceof VoiceError) return error.message;
+  if (error?.name === 'TimeoutError') return '语音服务请求超时，请稍后再试。';
+  const codes = [];
+  if (Number.isInteger(error?.httpStatus)) codes.push('HTTP ' + error.httpStatus);
+  if (Number.isInteger(error?.bizCode)) codes.push('QQ 错误码 ' + error.bizCode);
+  const network = error?.cause?.code ?? error?.code;
+  if (['ENOTFOUND','ECONNREFUSED','ECONNRESET','ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT',
+    'CERT_HAS_EXPIRED','UNABLE_TO_VERIFY_LEAF_SIGNATURE'].includes(network)) codes.push(network);
+  return stage + '失败' + (codes.length ? '（' + codes.join('，') + '）' : '') + '。';
+}
+
+async function synthesize(config, text, voice, speed, signal, onStage = () => {}) {
+  if (!config.endpoint || !config.model || !voice) throw new VoiceError('请填写语音服务地址、模型和当前角色音色并保存。');
+  onStage('正在请求语音服务');
   const headers = {'Content-Type':'application/json'};
   if (config.apiKey) headers.Authorization = 'Bearer ' + config.apiKey;
   let body = {model:config.model, voice, input:text, speed, response_format:'pcm'};
@@ -51,6 +65,7 @@ async function synthesize(config, text, voice, speed, signal) {
     throw new VoiceError('TTS 返回的格式与 PCM 或 WAV 不符。');
   }
   const audio = await boundedBytes(response.body);
+  onStage('正在转换 QQ 语音');
   const {encode, isWav, isSilk} = await import('silk-wasm');
   const wav = isWav(audio);
   if (audio.length < 2 || (!wav && (audio.length % 2 || type.includes('wav') ||
@@ -126,7 +141,7 @@ export class VoiceSettings {
     const {mode, endpoint, model, apiKey, asrEndpoint, asrModel, asrKey, emotion, profiles} = this.config;
     const {male, female} = profiles.find(p => p.character === character) ?? defaultVoices;
     return {character, provider:this.config.provider ?? 'openai', mode, endpoint, model, emotion, male, female, hasKey:Boolean(apiKey),
-      asrEndpoint, asrModel, hasAsrKey:Boolean(asrKey)};
+      asrEndpoint, asrModel, hasAsrKey:Boolean(asrKey), lastDelivery:this.lastDelivery ?? null};
   }
   update(input, character) {
     const work = this.writes.then(async () => {
@@ -185,11 +200,41 @@ export class VoiceSettings {
       throw new VoiceError('这条语音没能识别，请重发或改发文字。');
     }
   }
+  async preview(engine) {
+    if (this.previewing) throw new VoiceError('正在测试语音，请等待本次完成。');
+    this.previewing = true;
+    const config = this.config;
+    const profile = this.status(engine.characterName);
+    const voice = engine.gender === 'male' ? profile.male : profile.female;
+    const activity = {time:Date.now(), source:'设置试听', provider:config.provider ?? 'openai',
+      model:config.model, status:'正在请求语音服务', error:null};
+    this.lastDelivery = activity;
+    try {
+      const silk = await synthesize(config,'你好，这是一条语音测试。',voice,1,engine.abort.signal,
+        status => { activity.status = status; });
+      const {decode} = await import('silk-wasm');
+      const {data} = await decode(silk,24000);
+      activity.status = '合成与 QQ 格式转换成功，请播放试听';
+      return {audio:'data:audio/wav;base64,' + pcmToWav(data,24000).toString('base64')};
+    } catch (error) {
+      activity.error = voiceProblem(error,activity.status.replace(/^正在/,''));
+      activity.status = '试听失败';
+      throw new VoiceError(activity.error);
+    } finally { this.previewing = false; }
+  }
   async deliver(engine, text, incomingVoice, signal, sendText, sendVoice) {
     const config = this.config;
     const mode = config.mode === 'follow' ? (incomingVoice ? 'voice' : 'text') : config.mode;
+    const activity = {time:Date.now(), source:incomingVoice ? 'QQ 语音来信' : 'QQ 文字来信',
+      provider:config.provider ?? 'openai', model:config.model, mode:config.mode,
+      status:'准备回复', error:null};
+    this.lastDelivery = activity;
     signal.throwIfAborted();
-    if (mode === 'text') { await sendText(text); return {}; }
+    if (mode === 'text') {
+      activity.status = config.mode === 'follow' ? '按文字来信回复，未调用语音服务' : '当前设置为仅文字，未调用语音服务';
+      await sendText(text);
+      return {};
+    }
     const profile = this.status(engine.characterName);
     const voice = engine.gender === 'male' ? profile.male : profile.female;
     const mood = config.emotion ? engine.snapshot().mood : 0;
@@ -199,18 +244,25 @@ export class VoiceSettings {
       try { await sendText(text); textSent = true; }
       catch { signal.throwIfAborted(); }
     }
-    let problem = '语音合成失败，请检查 TTS 服务和音色。';
     try {
-      if (!config.endpoint) throw new VoiceError('请在「AI伙伴 → 语音」配置朗读服务。');
-      const buffer = await synthesize(config, text, voice, speed, signal);
+      const buffer = await synthesize(config, text, voice, speed, signal, status => { activity.status = status; });
       signal.throwIfAborted();
-      problem = 'QQ 语音发送失败。';
+      activity.status = '正在发送 QQ 语音';
       await sendVoice(buffer);
+      activity.status = '语音已发回 QQ';
       return {voice:true, textFailed:mode === 'both' && !textSent};
     } catch (error) {
       signal.throwIfAborted();
-      if (!textSent) await sendText(text);
-      return {fallback:error instanceof VoiceError ? error.message : problem};
+      activity.error = voiceProblem(error,activity.status.replace(/^正在/,''));
+      activity.status = '语音失败，正在发回原文';
+      try { if (!textSent) await sendText(text); }
+      catch (fallbackError) {
+        activity.error += ' ' + voiceProblem(fallbackError,'文字回退');
+        activity.status = '语音与文字均未送达';
+        throw fallbackError;
+      }
+      activity.status = '语音失败，已发回原文';
+      return {fallback:activity.error};
     }
   }
 }

@@ -372,6 +372,7 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   await until(()=>replies.at(-1).body.msg_id === '27' && replies.at(-1).body.content === '我听到了。');
   assert.equal(replies.at(-2).body.msg_type,7);
   assert.equal(turns.length,beforeVoice+5);
+  assert.match(engine.voice.status('阿澈').lastDelivery.error,/QQ 错误码 123456/);
   const originalFetch = globalThis.fetch;
   const cdn = 'https://multimedia.nt.qq.com.cn/test-voice';
   let downloads = 0;
@@ -413,6 +414,15 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   await until(()=>replies.at(-1).body.msg_id === '31');
   assert.equal(replies.at(-1).body.content,'我听到了。');
   assert.equal(fishRequests.length,2);
+  assert.match(engine.voice.status('阿澈').lastDelivery.status,/按文字来信回复/);
+  assert.equal(official.status().lastMessage.inputType,'文字');
+  engine.abort = new AbortController();
+  const preview = await engine.voice.preview(engine);
+  const previewWav = Buffer.from(preview.audio.split(',')[1],'base64');
+  assert.equal(previewWav.toString('ascii',8,12),'WAVE');
+  assert.equal(previewWav.readUInt32LE(24),24000);
+  assert.equal(fishRequests.at(-1).body.reference_id,'female-reference-id');
+  assert.equal(fishRequests.at(-1).body.text,'你好，这是一条语音测试。');
   await engine.voice.update({...fishConfig,model:'no-credit'},'阿澈');
   dispatch('visitor','32',voice);
   await until(()=>official.status().lastMessage.status === '语音失败，已发回原文');
@@ -420,6 +430,10 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   assert.equal(replies.at(-1).body.content,'我听到了。');
   assert.match(official.status().lastError,/Fish Audio.*402.*额度/);
   assert.ok(!JSON.stringify(official.status()).includes('private-fish-details'));
+  assert.equal(official.status().lastMessage.inputType,'语音');
+  assert.match(engine.voice.status('阿澈').lastDelivery.error,/402/);
+  await assert.rejects(engine.voice.preview(engine),/HTTP 402/);
+  assert.equal(engine.voice.status('阿澈').lastDelivery.status,'试听失败');
   await official.update({action: 'disconnect'});
   assert.equal(official.status().mode, 'disabled');
   assert.equal((await managedQQ(dir)).enabled, false);

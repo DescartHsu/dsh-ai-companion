@@ -47,7 +47,8 @@ test('desktop QQ settings accept only owner JSON actions and hide pairing detail
     effect: fn => fn(), webServer: {register: route => routes.set(route.path, route)}
   });}}, {characterName:'澜', setCharacterName:async name => name, snapshot: () => ({}),
     images:{status:()=>({hasKey:true}), update:async ()=>({hasKey:true})},
-    voice:{status:()=>({mode:'follow'}), update:async (_input,character)=>({character})}}, {
+    voice:{status:()=>({mode:'follow'}), update:async (_input,character)=>({character}),
+      preview:async()=>({audio:'data:audio/wav;base64,test'})}}, {
     status: () => ({pairingCode: 'owner-only'}), update: async input => {updates.push(input); return {mode: 'official'};}
   });
   const res = {writeHead(code) {this.code = code;}, end(body) {this.body = JSON.parse(body);}};
@@ -61,10 +62,13 @@ test('desktop QQ settings accept only owner JSON actions and hide pairing detail
   assert.equal(res.body.images, undefined);
   assert.equal(res.body.voice, undefined);
   assert.equal(await post('{}','application/json','/api/ai-companion/voice'),403);
+  assert.equal(await post('{}','application/json','/api/ai-companion/voice/test'),403);
   assert.equal(await post('{}','application/json','/api/ai-companion/images'),403);
   assert.equal(await post('{}'), 403);
   assert.equal(await post('{"name":"小葵"}','application/json','/api/ai-companion/name'), 403);
   kind = 'owner';
+  assert.equal(await post('{}','application/json','/api/ai-companion/voice/test'),200);
+  assert.equal(res.body.audio,'data:audio/wav;base64,test');
   assert.equal(await post('{}','application/json','/api/ai-companion/voice'),200);
   assert.equal(res.body.character,'澜');
   assert.equal(await post('{}','application/json','/api/ai-companion/images'),200);
@@ -91,6 +95,7 @@ test('settings navigation mounts a live state page with refresh, error feedback 
   let fail = false;
   let signal;
   const actions = [];
+  let previews = 0;
   let characterName = '澜';
   let imageConfig = {enabled:false,endpoint:'https://image.example/v1',model:'my-model',hasKey:false};
   let voiceConfig = {mode:'follow',endpoint:'https://speaker.example/v1',model:'test-speech',male:'onyx',female:'alloy',
@@ -101,9 +106,14 @@ test('settings navigation mounts a live state page with refresh, error feedback 
     setInterval(callback) { timers.add(callback); return callback; },
     clearInterval(callback) { timers.delete(callback); },
     async fetch(path, options) {
+      if (path === '/api/ai-companion/voice/test') {
+        previews++;
+        return {ok:previews === 1, json:async()=>previews === 1 ? {audio:'data:audio/wav;base64,test'}
+          : {error:'Fish Audio 合成失败（HTTP 402）。'}};
+      }
       if (path === '/api/ai-companion/voice') {
         const {apiKey, asrKey, ...values} = JSON.parse(options.body);
-        assert.equal(apiKey,'new-speech-key');
+        assert.ok(apiKey === 'new-speech-key' || apiKey === '');
         voiceConfig = {...values,hasKey:true};
         return {ok:true,json:async()=>voiceConfig};
       }
@@ -209,6 +219,13 @@ test('settings navigation mounts a live state page with refresh, error feedback 
     assert.equal(voiceConfig.mode,'both');
     assert.equal(voiceConfig.provider,'fish');
     assert.equal(speechKey.value,'');
+    await act(async () => button('保存并试听').click());
+    assert.equal(previews,1);
+    assert.equal(dom.window.document.querySelector('audio').src,'data:audio/wav;base64,test');
+    await act(async () => button('保存并试听').click());
+    assert.equal(previews,2);
+    assert.equal(dom.window.document.querySelector('audio'),null);
+    assert.match(dom.window.document.body.textContent,/HTTP 402/);
     await act(async () => button('角色状态').click());
     assert.ok(!text.includes('QQ Bot 接入'));
     assert.equal(dom.window.document.querySelector('form'), null);

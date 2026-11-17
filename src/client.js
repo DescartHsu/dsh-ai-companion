@@ -305,21 +305,23 @@ window.__ModuleLoader__.load({
         h('section', {className:'ac-card'}, h('h3', null, '在 QQ 中画图'),
           h('p', null, '可以说「自拍，背景是海边」或「/draw 月光下的白猫」。接着问「图呢？」可以取图，说「换成水彩风格」可以按上一张的描述再画。')));
     }
-    function VoiceSettings({settings, refresh}) {
+    function VoiceSettings({settings, refresh, qq}) {
       const [draft, setDraft] = React.useState(null);
       const [notice, setNotice] = React.useState('');
       const [busy, setBusy] = React.useState(false);
+      const [audio, setAudio] = React.useState('');
       const value = draft ?? settings;
-      function change(field, next) { setDraft({...value, [field]:next}); setNotice(''); }
+      function change(field, next) { setDraft({...value, [field]:next}); setNotice(''); setAudio(''); }
       function field(key, label, placeholder, type = 'text', required = false) {
         return h('label', {className:'ac-field'}, label, h('input', {type, required, placeholder,
           autoComplete:type === 'password' ? 'new-password' : undefined, disabled:busy, value:value[key] ?? '',
           onChange:e => change(key,e.target.value)}));
       }
-      async function save(event) {
+      async function save(event, preview = false) {
         event.preventDefault();
         setBusy(true);
         setNotice('');
+        setAudio('');
         try {
           const res = await fetch('/api/ai-companion/voice', {method:'POST', headers:{'Content-Type':'application/json'},
             body:JSON.stringify({...value, apiKey:value.apiKey || '', asrKey:value.asrKey || ''})});
@@ -328,12 +330,23 @@ window.__ModuleLoader__.load({
           setDraft(next);
           setNotice('语音设置已保存，下条私聊消息生效。');
           refresh();
+          if (preview) {
+            setNotice('设置已保存，正在调用语音服务并测试 QQ 音频转换…');
+            const response = await fetch('/api/ai-companion/voice/test', {method:'POST',
+              headers:{'Content-Type':'application/json'}, body:'{}', signal:AbortSignal.timeout(90000)});
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || '试听失败，请查看下方语音状态。');
+            setAudio(result.audio);
+            setNotice('语音合成和格式转换成功，点击播放试听。QQ 送达结果见下方最近私聊。');
+            refresh();
+          }
         } catch (error) { setNotice(error.message || '语音设置未保存。'); }
         finally { setBusy(false); }
       }
       const spoken = value.mode !== 'text';
       const fish = value.provider === 'fish';
-      return h('form', {className:'ac-qq', 'aria-label':'QQ 语音设置', onSubmit:save},
+      return h('form', {className:'ac-qq', 'aria-label':'QQ 语音设置',
+        onSubmit:event=>save(event,event.nativeEvent?.submitter?.value === 'preview')},
         h('section', {className:'ac-card'}, h('h3', null, 'QQ 语音回复'),
           h('label', {className:'ac-field'}, '回复方式', h('select', {value:value.mode, disabled:busy,
             onChange:e=>change('mode',e.target.value)},
@@ -360,8 +373,21 @@ window.__ModuleLoader__.load({
           h('div', {className:'ac-fields'}, field('asrEndpoint','识别服务地址','https://服务地址/v1','url'),
             field('asrModel','识别模型','填写服务商的转写模型 ID'),
             field('asrKey','识别 API Key',settings.hasAsrKey && value.asrEndpoint === settings.asrEndpoint ? '已保存，留空沿用' : '本机免密服务可留空','password'))),
-        h('footer', {className:'ac-form-foot'}, notice && h('span',{role:'status'},notice),
-          h('button',{type:'submit',className:'ac-primary',disabled:busy},busy ? '保存中…' : '保存语音设置')));
+        h('footer', {className:'ac-form-foot'},
+          h('button',{type:'submit',className:'ac-primary',disabled:busy},busy ? '处理中…' : '保存语音设置'),
+          h('button',{type:'submit',value:'preview',disabled:busy},'保存并试听')),
+        notice && h('p',{role:'status'},notice),
+        audio && h('audio',{controls:true,src:audio,'aria-label':'角色语音试听',style:{width:'100%'}}),
+        h('section',{className:'ac-card','aria-label':'语音处理状态'},h('h3',null,'语音处理状态'),
+          settings.lastDelivery ? h('div',null,
+            h('p',null,new Date(settings.lastDelivery.time).toLocaleTimeString() + ' · ' + settings.lastDelivery.source),
+            h('p',null,(settings.lastDelivery.provider === 'fish' ? 'Fish Audio' : 'OpenAI 兼容') + ' · ' + settings.lastDelivery.model),
+            h('p',null,settings.lastDelivery.status),
+            settings.lastDelivery.error && h('p',{role:'alert'},settings.lastDelivery.error))
+            : h('p',null,'本次启动尚未处理语音回复，可先点击「保存并试听」。'),
+          qq?.lastMessage && h('p',null,'最近私聊 · ' + new Date(qq.lastMessage.receivedAt).toLocaleTimeString() +
+            ' · 收到' + (qq.lastMessage.inputType || '消息') + ' · ' + qq.lastMessage.status),
+          qq?.lastError && h('p',{role:'alert'},qq.lastError)));
     }
     function CharacterName({name, editable, onSaved}) {
       const [draft, setDraft] = React.useState(null);
@@ -462,7 +488,7 @@ window.__ModuleLoader__.load({
         !data && !error && h('p', {role: 'status', style: secondary}, '正在读取角色状态…'),
         tab === 'QQ Bot' && data && (data.qq ? h(QQPanel, {qq: data.qq, refresh, pickDirectory}) : h('p', null, '需要 DSH 主人权限才能管理 QQ Bot。')),
         tab === '生图' && data && (data.images ? h(ImageSettings, {settings:data.images, refresh}) : h('p', null, '需要 DSH 主人权限才能管理生图 API。')),
-        tab === '语音' && data && (data.voice ? h(VoiceSettings, {key:data.voice.character, settings:data.voice, refresh})
+        tab === '语音' && data && (data.voice ? h(VoiceSettings, {key:data.voice.character, settings:data.voice, refresh, qq:data.qq})
           : h('p', null, '需要 DSH 主人权限才能管理语音。')),
         tab === '角色状态' && data && h('div', {className: 'ac-profile'},
           h('img', {src: data.gender === 'male' ? '/api/ai-companion/character-male.webp' : '/api/ai-companion/character.webp',

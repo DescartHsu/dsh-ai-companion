@@ -56,6 +56,7 @@ export function registerSettings(ctx, engine, qq) {
     if (qq) registerAction('/api/ai-companion/qq', input => qq.update(input));
     if (engine.images) registerAction('/api/ai-companion/images', input => engine.images.update(input));
     if (engine.voice) registerAction('/api/ai-companion/voice', input => engine.voice.update(input, engine.characterName));
+    if (engine.voice) registerAction('/api/ai-companion/voice/test', () => engine.voice.preview(engine));
     registerAction('/api/ai-companion/gender', async input => ({gender: await engine.setGender(input.gender)}));
     registerAction('/api/ai-companion/name', async input => ({name: await engine.setCharacterName(input.name)}));
     child.effect(() => child.webServer.register({
