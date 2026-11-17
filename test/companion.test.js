@@ -244,8 +244,14 @@ test('voice secrets stay scoped to each endpoint and character voices survive re
     model:'speech',asrModel:'listener',female:'voice-one',male:'voice-two',apiKey:'speaker-secret',asrKey:'listener-secret'};
   await voice.update(base,'澜');
   await voice.update({...base,character:'小树',female:'leaf'},'小树');
+  const legacyPath = join(config.dataDir,'tts.private.json');
+  const legacy = JSON.parse(await readFile(legacyPath,'utf8'));
+  delete legacy.provider;
+  await writeFile(legacyPath,JSON.stringify(legacy));
   voice = await VoiceSettings.open(config.dataDir);
   const status = voice.status('澜');
+  assert.equal(status.provider,'openai');
+  await assert.rejects(voice.update({...base,provider:'unknown'},'澜'),/配置格式/);
   assert.ok(!JSON.stringify(status).includes('secret'));
   assert.equal(status.hasKey,true); assert.equal(status.hasAsrKey,true);
   assert.equal(status.female,'voice-one'); assert.equal(voice.status('小树').female,'leaf');

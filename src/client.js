@@ -332,6 +332,7 @@ window.__ModuleLoader__.load({
         finally { setBusy(false); }
       }
       const spoken = value.mode !== 'text';
+      const fish = value.provider === 'fish';
       return h('form', {className:'ac-qq', 'aria-label':'QQ 语音设置', onSubmit:save},
         h('section', {className:'ac-card'}, h('h3', null, 'QQ 语音回复'),
           h('label', {className:'ac-field'}, '回复方式', h('select', {value:value.mode, disabled:busy,
@@ -339,14 +340,19 @@ window.__ModuleLoader__.load({
             ...[['follow','跟随来信（语音回语音，文字回文字）'], ['text','仅文字'], ['voice','仅语音'], ['both','文字＋语音']]
               .map(([id,label])=>h('option',{key:id,value:id},label))))),
         h('section', {className:'ac-card'}, h('h3', null, '语音合成'),
+          h('label', {className:'ac-field'}, 'TTS 服务类型', h('select', {value:value.provider ?? 'openai', disabled:busy,
+            onChange:e=>change('provider',e.target.value)},
+            h('option',{value:'openai'},'OpenAI 兼容'),
+            h('option',{value:'fish'},'Fish Audio'))),
           h('p', null, '填写完整的 TTS 请求地址，保存后按该地址调用。'),
+          fish && h('p', null, 'Fish Audio 官方地址为 https://api.fish.audio/v1/tts。音色填写声音详情页的 reference_id。'),
           h('div', {className:'ac-fields'},
-            field('endpoint','TTS 服务地址','https://服务地址/v1/audio/speech','url',spoken),
-            field('model','TTS 模型','填写服务商的模型 ID','text',spoken),
+            field('endpoint','TTS 服务地址',fish ? 'https://api.fish.audio/v1/tts' : 'https://服务地址/v1/audio/speech','url',spoken),
+            field('model','TTS 模型',fish ? '例如 s2-pro，按账号可用模型填写' : '填写服务商的模型 ID','text',spoken),
             field('apiKey','TTS API Key',settings.hasKey && value.endpoint === settings.endpoint ? '已保存，留空沿用' : '本机免密服务可留空','password'))),
         h('section', {className:'ac-card'}, h('h3', null, value.character + '的声音'),
-          h('div', {className:'ac-fields'}, field('female','女性角色音色','服务商音色 ID','text',spoken),
-            field('male','男性角色音色','服务商音色 ID','text',spoken)),
+          h('div', {className:'ac-fields'}, field('female',fish ? '女性角色音色 reference_id' : '女性角色音色','服务商音色 ID','text',spoken),
+            field('male',fish ? '男性角色音色 reference_id' : '男性角色音色','服务商音色 ID','text',spoken)),
           h('label', {className:'ac-check'}, h('input',{type:'checkbox',checked:value.emotion, disabled:busy,
             onChange:e=>change('emotion',e.target.checked)}),'随角色心情调整语速')),
         h('section', {className:'ac-card'}, h('h3', null, '语音识别'),

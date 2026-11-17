@@ -48,7 +48,7 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-体验本文的 0.1.18 开发版请使用下方压缩包。旧版 npm 安装示例为
+体验本文的 0.1.19 开发版请使用下方压缩包。旧版 npm 安装示例为
 
 ```powershell
 dsh plugin --profile desktop add dsh-ai-companion@0.1.8
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add dsh-ai-companion@0.1.8
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add "./dsh-ai-companion-0.1.18.tgz"
+dsh plugin --profile desktop add "./dsh-ai-companion-0.1.19.tgz"
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
@@ -77,6 +77,10 @@ dsh plugin --profile desktop add "./dsh-ai-companion-0.1.18.tgz"
 2. 在角色名下填写服务商提供的音色 ID。配置按角色名保存，切换性别会使用该角色对应的音色。「随角色心情调整语速」将朗读速度调整到 0.85～1.15 倍。
 3. 官方 QQ 语音若自带转写，会直接用于对话。若希望处理没有转写的语音，或使用 OneBot，再填写兼容 `POST /audio/transcriptions` 的识别服务地址、模型和独立密钥。它接收音频文件并返回含 `text` 字段的 JSON。本机识别服务也支持回环 HTTP。
 4. 点击「保存语音设置」，下一条私聊即生效。需要固定输出时可选「仅文字」「仅语音」或「文字＋语音」。识别失败时会请你重发，合成或语音发送失败时会发回原回复文字。文字已经发出时不会因朗读失败再发一次。
+
+使用 Fish Audio 时，在「TTS 服务类型」选择「Fish Audio」，地址填写 `https://api.fish.audio/v1/tts`，也可使用兼容该接口的完整自定义地址。TTS 模型填写账号可用的模型 ID，例如 `s2-pro`。API Key 填 Fish Audio 的密钥，角色音色填声音详情页的 `reference_id`，男女两栏可以先填同一个声音 ID。模型 ID 和音色 ID 分别用于选择语音引擎和声音。
+
+Fish Audio 模式将模型放入 `model` 请求头，发送 `text`、`reference_id` 和 `prosody.speed`，请求 24 kHz WAV，再转换成 QQ SILK 语音。已有配置默认使用 OpenAI 兼容模式，升级后需手动选择 Fish Audio 并保存。接口参数依据 [Fish Audio 官方文档](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech)。
 
 语音设置保存在数据目录的 `tts.private.json`。API Key 保存在这台机器上，设置页面只显示是否已保存。QQ 已提供转写时不会向识别服务传音频。合成服务仅接收当次要朗读的回复及朗读参数。
 

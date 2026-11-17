@@ -27,11 +27,22 @@ function audioEndpoint(value, method) {
 async function synthesize(config, text, voice, speed, signal) {
   const headers = {'Content-Type':'application/json'};
   if (config.apiKey) headers.Authorization = 'Bearer ' + config.apiKey;
+  let body = {model:config.model, voice, input:text, speed, response_format:'pcm'};
+  if (config.provider === 'fish') {
+    headers.model = config.model;
+    body = {text, reference_id:voice, format:'wav', sample_rate:24000, prosody:{speed}};
+  }
   const response = await fetch(config.endpoint, {method:'POST', headers, redirect:'error',
-    body:JSON.stringify({model:config.model, voice, input:text, speed, response_format:'pcm'}),
+    body:JSON.stringify(body),
     signal:AbortSignal.any([signal, AbortSignal.timeout(60000)])});
   if (!response.ok) {
     await response.body?.cancel();
+    if (config.provider === 'fish') {
+      const hints = {401:'请检查 Fish Audio API Key。',402:'请检查 Fish Audio 额度或模型访问权限。',
+        404:'请检查 Fish Audio 完整接口地址。',422:'请检查 Fish Audio 模型名称和音色 reference_id。',
+        429:'Fish Audio 请求过于频繁，请稍后再试。',503:'Fish Audio 暂时不可用，请稍后再试。'};
+      throw new VoiceError('Fish Audio 合成失败（HTTP ' + response.status + '）。' + (hints[response.status] || '请检查服务配置。'));
+    }
     throw new VoiceError('语音合成失败（HTTP ' + response.status + '）。');
   }
   const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
@@ -114,14 +125,15 @@ export class VoiceSettings {
   status(character) {
     const {mode, endpoint, model, apiKey, asrEndpoint, asrModel, asrKey, emotion, profiles} = this.config;
     const {male, female} = profiles.find(p => p.character === character) ?? defaultVoices;
-    return {character, mode, endpoint, model, emotion, male, female, hasKey:Boolean(apiKey),
+    return {character, provider:this.config.provider ?? 'openai', mode, endpoint, model, emotion, male, female, hasKey:Boolean(apiKey),
       asrEndpoint, asrModel, hasAsrKey:Boolean(asrKey)};
   }
   update(input, character) {
     const work = this.writes.then(async () => {
       const {mode, emotion, apiKey = '', asrKey = ''} = input;
+      const provider = input.provider ?? this.config.provider ?? 'openai';
       if (input.character !== character) throw new VoiceError('角色已切换，请刷新后设置当前角色的音色。');
-      if (!['follow','text','voice','both'].includes(mode) || typeof emotion !== 'boolean' ||
+      if (!['openai','fish'].includes(provider) || !['follow','text','voice','both'].includes(mode) || typeof emotion !== 'boolean' ||
           ['model','endpoint','male','female','asrModel','asrEndpoint'].some(k => typeof input[k] !== 'string') ||
           [apiKey, asrKey].some(key => typeof key !== 'string' || /[\r\n]/.test(key))) throw new VoiceError('语音配置格式无效。');
       const endpoint = audioEndpoint(input.endpoint, 'speech');
@@ -129,13 +141,14 @@ export class VoiceSettings {
       const asrModel = input.asrModel.trim();
       if (Boolean(asrEndpoint) !== Boolean(asrModel)) throw new VoiceError('语音识别的地址和模型需要一起填写。');
       const model = input.model.trim();
+      if (provider === 'fish' && /[^\x20-\x7e]/.test(model)) throw new VoiceError('Fish Audio 模型名称应填写服务商的模型 ID，例如 s2-pro。');
       const male = input.male.trim(), female = input.female.trim();
       if (mode !== 'text' && !(endpoint && model && male && female)) throw new VoiceError('请填写 TTS 服务地址、模型和角色音色。');
       const key = apiKey.trim() || (endpoint && endpoint === this.config.endpoint ? this.config.apiKey : '');
       const recognitionKey = asrKey.trim() || (asrEndpoint && asrEndpoint === this.config.asrEndpoint ? this.config.asrKey : '');
       const profiles = this.config.profiles.filter(p => p.character !== character);
       profiles.push({character, male, female});
-      const next = {mode, endpoint, model, apiKey:key, asrEndpoint, asrModel, asrKey:recognitionKey, emotion, profiles};
+      const next = {provider, mode, endpoint, model, apiKey:key, asrEndpoint, asrModel, asrKey:recognitionKey, emotion, profiles};
       const temp = this.path + '.' + randomUUID() + '.tmp';
       try {
         await writeFile(temp, JSON.stringify(next), {flag:'wx', mode:0o600});

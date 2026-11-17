@@ -14,6 +14,7 @@ import { startServer } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
 import { ImageGeneration, imagePrompt } from '../src/image-generation.js';
 import { VoiceSettings } from '../src/voice.js';
+import { pcmToWav } from '@tencent-connect/qqbot-nodejs/protocol';
 import { decode, getDuration, isSilk } from 'silk-wasm';
 
 test('draw commands and direct requests are distinguished from ordinary chat', () => {
@@ -107,6 +108,7 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   const uploads = [];
   const speech = [];
   const recognized = [];
+  const fishRequests = [];
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
   const http = createServer(async (req, res) => {
     let raw = '';
@@ -115,6 +117,12 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/app/getAppAccessToken') return res.end(JSON.stringify({access_token: 'local-token', expires_in: 3600}));
     if (req.url === '/gateway') return res.end(JSON.stringify({url: 'ws://127.0.0.1:' + http.address().port}));
+    if (req.url === '/custom/fish/tts?region=test') {
+      fishRequests.push({body:JSON.parse(raw), model:req.headers.model, authorization:req.headers.authorization});
+      if (req.headers.model === 'no-credit') { res.statusCode = 402; return res.end('private-fish-details'); }
+      res.setHeader('Content-Type','audio/wav');
+      return res.end(pcmToWav(new Uint8Array(9600),24000));
+    }
     if (req.url === '/v1/audio/transcriptions') {
       recognized.push(raw);
       return res.end(JSON.stringify({text:'上一句你说什么？'}));
@@ -382,6 +390,36 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   assert.match(recognized[0],/voice.wav/);
   assert.equal(downloads,1);
   assert.ok(requests.some(r=>r.path === '/v1/audio/transcriptions' && r.authorization === 'Bearer listen-key'));
+  const fishConfig = {...engine.voice.status('阿澈'), provider:'fish', endpoint:base + '/custom/fish/tts?region=test',
+    model:'s2-pro', male:'male-reference-id', female:'female-reference-id', apiKey:'fish-secret'};
+  await engine.voice.update(fishConfig,'阿澈');
+  engine.voice = await VoiceSettings.open(dir);
+  assert.equal(engine.voice.status('阿澈').provider,'fish');
+  dispatch('visitor','29',voice);
+  await until(()=>replies.at(-1).body.msg_id === '29');
+  assert.deepEqual(fishRequests[0],{model:'s2-pro',authorization:'Bearer fish-secret',
+    body:{text:'我听到了。',reference_id:'male-reference-id',format:'wav',sample_rate:24000,prosody:{speed:1.15}}});
+  assert.equal(replies.at(-1).body.msg_type,7);
+  assert.equal(uploads.at(-1).body.file_type,3);
+  assert.ok(isSilk(Buffer.from(uploads.at(-1).body.file_data,'base64')));
+  engine.gender = 'female';
+  await engine.voice.update({...fishConfig,emotion:false,apiKey:''},'阿澈');
+  dispatch('visitor','30',voice);
+  await until(()=>replies.at(-1).body.msg_id === '30');
+  assert.equal(fishRequests[1].body.reference_id,'female-reference-id');
+  assert.equal(fishRequests[1].body.prosody.speed,1);
+  assert.equal(fishRequests[1].authorization,'Bearer fish-secret');
+  dispatch('visitor','31',{content:'我用文字说话'});
+  await until(()=>replies.at(-1).body.msg_id === '31');
+  assert.equal(replies.at(-1).body.content,'我听到了。');
+  assert.equal(fishRequests.length,2);
+  await engine.voice.update({...fishConfig,model:'no-credit'},'阿澈');
+  dispatch('visitor','32',voice);
+  await until(()=>official.status().lastMessage.status === '语音失败，已发回原文');
+  assert.equal(replies.at(-1).body.msg_id,'32');
+  assert.equal(replies.at(-1).body.content,'我听到了。');
+  assert.match(official.status().lastError,/Fish Audio.*402.*额度/);
+  assert.ok(!JSON.stringify(official.status()).includes('private-fish-details'));
   await official.update({action: 'disconnect'});
   assert.equal(official.status().mode, 'disabled');
   assert.equal((await managedQQ(dir)).enabled, false);

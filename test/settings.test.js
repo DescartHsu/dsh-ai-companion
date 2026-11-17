@@ -189,6 +189,14 @@ test('settings navigation mounts a live state page with refresh, error feedback 
     const mode = dom.window.document.querySelector('select');
     assert.equal(mode.value,'follow');
     const speechKey = dom.window.document.querySelector('input[type=password]');
+    const provider = dom.window.document.querySelectorAll('select')[1];
+    assert.equal(provider.value,'openai');
+    await act(async () => {
+      provider.value = 'fish';
+      provider.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+    });
+    assert.match(dom.window.document.body.textContent,/女性角色音色 reference_id/);
+    assert.equal(dom.window.document.querySelector('input[type=url]').value,voiceConfig.endpoint);
     await act(async () => {
       mode.value = 'both';
       mode.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
@@ -199,6 +207,7 @@ test('settings navigation mounts a live state page with refresh, error feedback 
     });
     await act(async () => button('保存语音设置').click());
     assert.equal(voiceConfig.mode,'both');
+    assert.equal(voiceConfig.provider,'fish');
     assert.equal(speechKey.value,'');
     await act(async () => button('角色状态').click());
     assert.ok(!text.includes('QQ Bot 接入'));
