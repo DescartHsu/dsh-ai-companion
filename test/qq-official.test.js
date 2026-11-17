@@ -14,7 +14,6 @@ import { startServer } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
 import { ImageGeneration, imagePrompt } from '../src/image-generation.js';
 import { VoiceSettings } from '../src/voice.js';
-import { pcmToWav } from '@tencent-connect/qqbot-nodejs/protocol';
 import { decode, getDuration, isSilk } from 'silk-wasm';
 
 test('draw commands and direct requests are distinguished from ordinary chat', () => {
@@ -120,12 +119,11 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
     if (req.url === '/custom/fish/tts?region=test') {
       fishRequests.push({body:JSON.parse(raw), model:req.headers.model, authorization:req.headers.authorization});
       if (req.headers.model === 'no-credit') { res.statusCode = 402; return res.end('private-fish-details'); }
-      res.setHeader('Content-Type','audio/wav');
-      const wav = pcmToWav(new Uint8Array(9600),24000);
-      wav.writeUInt32LE(0xffffffff,4);
-      wav.writeUInt32LE(0xffffffff,40);
-      res.write(wav.subarray(0,13));
-      return res.end(wav.subarray(13));
+      res.setHeader('Content-Type','audio/pcm');
+      const pcm = Buffer.alloc(9600);
+      for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.round(9000 * Math.sin(i / 10)),2*i);
+      res.write(pcm.subarray(0,13));
+      return res.end(pcm.subarray(13));
     }
     if (req.url === '/v1/audio/transcriptions') {
       recognized.push(raw);
@@ -403,7 +401,7 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   dispatch('visitor','29',voice);
   await until(()=>replies.at(-1).body.msg_id === '29');
   assert.deepEqual(fishRequests[0],{model:'s2-pro',authorization:'Bearer fish-secret',
-    body:{text:'我听到了。',reference_id:'male-reference-id',format:'wav',sample_rate:24000,prosody:{speed:1.15}}});
+    body:{text:'我听到了。',reference_id:'male-reference-id',format:'pcm',sample_rate:24000,prosody:{speed:1.15}}});
   assert.equal(replies.at(-1).body.msg_type,7);
   assert.equal(uploads.at(-1).body.file_type,3);
   assert.ok(isSilk(Buffer.from(uploads.at(-1).body.file_data,'base64')));

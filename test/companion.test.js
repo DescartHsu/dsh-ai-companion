@@ -238,18 +238,19 @@ test('OneBot recognizes signed-in peer audio, replies in kind and retains the sa
   assert.equal(spoken.length,1);
 });
 
-test('Fish streamed WAV previews match complete audio and reject malformed or truncated responses', async t => {
+test('Fish requests PCM, tolerates streamed WAV, and reports invalid audio metadata without response text', async t => {
   const {engine,config} = await fixture(t);
   engine.voice = await VoiceSettings.open(config.dataDir);
   const pcm = Buffer.alloc(9600);
   for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.round(9000 * Math.sin(i / 10)),2*i);
   const wav = pcmToWav(pcm,24000);
-  let responseAudio = wav;
+  let responseAudio = pcm;
+  let responseType = 'audio/pcm';
   const server = createServer(async (req,res) => {
     const body = await new Response(req).json();
-    assert.equal(body.format,'wav');
+    assert.equal(body.format,'pcm');
     assert.equal(body.sample_rate,24000);
-    res.setHeader('Content-Type','audio/wav');
+    res.setHeader('Content-Type',responseType);
     res.write(responseAudio.subarray(0,13));
     res.end(responseAudio.subarray(13));
   });
@@ -261,6 +262,9 @@ test('Fish streamed WAV previews match complete audio and reject malformed or tr
   const decoded = Buffer.from(expected.audio.split(',')[1],'base64');
   assert.ok(isWav(decoded));
   assert.ok(decoded.subarray(44).some(value=>value !== 0));
+  responseAudio = wav;
+  responseType = 'audio/wav';
+  assert.deepEqual(await engine.voice.preview(engine),expected);
   // Fish's current stream header and its former zero-length header.
   for (const [riffSize,dataSize] of [[0xffffffff,0xffffffff],[36,0],[0,0],[0xffffffff,9600]]) {
     responseAudio = Buffer.from(wav);
@@ -284,6 +288,20 @@ test('Fish streamed WAV previews match complete audio and reject malformed or tr
   responseAudio.writeUInt32LE(0xffffffff,4);
   responseAudio.writeUInt32LE(0xffffffff,40);
   await assert.rejects(engine.voice.preview(engine),/音频数据无效/);
+  responseType = 'audio/pcm';
+  responseAudio = pcm.subarray(0,101);
+  await assert.rejects(engine.voice.preview(engine),/audio\/pcm，101 字节/);
+  responseAudio = Buffer.alloc(0);
+  await assert.rejects(engine.voice.preview(engine),/0 字节/);
+  responseType = 'application/octet-stream';
+  responseAudio = Buffer.from('{"error":"private-upstream-response"}');
+  await assert.rejects(engine.voice.preview(engine),error=>{
+    assert.match(error.message,/疑似 JSON/);
+    assert.ok(!error.message.includes('private-upstream-response'));
+    return true;
+  });
+  responseType = 'audio/mpeg';
+  await assert.rejects(engine.voice.preview(engine),/响应类型 audio\/mpeg/);
 });
 
 test('voice secrets stay scoped to each endpoint and character voices survive restart', async t => {

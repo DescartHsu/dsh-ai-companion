@@ -48,7 +48,7 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-体验本文的 0.1.21 开发版请使用下方压缩包。旧版 npm 安装示例为
+体验本文的 0.1.22 开发版请使用下方压缩包。旧版 npm 安装示例为
 
 ```powershell
 dsh plugin --profile desktop add dsh-ai-companion@0.1.8
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add dsh-ai-companion@0.1.8
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add "./dsh-ai-companion-0.1.21.tgz"
+dsh plugin --profile desktop add "./dsh-ai-companion-0.1.22.tgz"
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
@@ -80,7 +80,7 @@ dsh plugin --profile desktop add "./dsh-ai-companion-0.1.21.tgz"
 
 使用 Fish Audio 时，在「TTS 服务类型」选择「Fish Audio」，地址填写 `https://api.fish.audio/v1/tts`，也可使用兼容该接口的完整自定义地址。TTS 模型填写账号可用的模型 ID，例如 `s2-pro`。API Key 填 Fish Audio 的密钥，角色音色填声音详情页的 `reference_id`，男女两栏可以先填同一个声音 ID。模型 ID 和音色 ID 分别用于选择语音引擎和声音。
 
-Fish Audio 模式将模型放入 `model` 请求头，发送 `text`、`reference_id` 和 `prosody.speed`，请求 24 kHz WAV，再转换成 QQ SILK 语音。0.1.21 在接收完流式 WAV 后补齐文件头中的未知长度，兼容 Fish 的流式输出及旧版零长度文件头。已有配置默认使用 OpenAI 兼容模式，升级后需手动选择 Fish Audio 并保存。接口参数依据 [Fish Audio 官方文档](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech)。
+Fish Audio 模式将模型放入 `model` 请求头，发送 `text`、`reference_id` 和 `prosody.speed`。从 0.1.22 起请求 24 kHz、16 位单声道 PCM，直接转换成 QQ SILK 语音。返回 WAV 的兼容服务仍可使用，并支持流式 WAV 未知长度文件头。旧版 OpenAI 配置升级后需手动选择 Fish Audio 并保存。接口参数依据 [Fish Audio 官方文档](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech)。
 
 遇到只回文字时，在语音页点击「保存并试听」。它会保存当前设置，用当前角色音色合成一小段测试语音，经过 QQ SILK 转换后供页面播放。测试会调用已配置的 TTS 服务，费用按服务商规则计算。试听成功后，再发一条 QQ 语音，查看同页的「语音处理状态」和「最近私聊」。页面会显示来信类型、实际使用的服务和模型，以及合成、转换、QQ 发送或文字回退的结果。HTTP 状态码、QQ 错误码和常见网络错误码会显示在此处。
 

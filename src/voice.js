@@ -62,6 +62,20 @@ function finishWavStream(audio) {
   }
 }
 
+function audioDetails(audio, type) {
+  let format = '无文件头';
+  const head = audio.toString('ascii',0,12);
+  if (head.startsWith('RIFF') && head.slice(8) === 'WAVE') {
+    format = 'WAV，声明长度 ' + (audio.readUInt32LE(4) + 8);
+  } else if (head.startsWith('RF64')) format = 'RF64';
+  else if (head.startsWith('ID3') || (audio[0] === 255 && (audio[1] & 224) === 224)) format = 'MP3/AAC';
+  else if (head.startsWith('OggS')) format = 'Ogg';
+  else if (head.startsWith('fLaC')) format = 'FLAC';
+  else if (/^\s*[\[{]/.test(head)) format = '疑似 JSON';
+  else if (/^\s*</.test(head)) format = '疑似网页';
+  return '（响应类型 ' + (type || '未提供') + '，' + audio.length + ' 字节，' + format + '）';
+}
+
 async function synthesize(config, text, voice, speed, signal, onStage = () => {}) {
   if (!config.endpoint || !config.model || !voice) throw new VoiceError('请填写语音服务地址、模型和当前角色音色并保存。');
   onStage('正在请求语音服务');
@@ -70,7 +84,7 @@ async function synthesize(config, text, voice, speed, signal, onStage = () => {}
   let body = {model:config.model, voice, input:text, speed, response_format:'pcm'};
   if (config.provider === 'fish') {
     headers.model = config.model;
-    body = {text, reference_id:voice, format:'wav', sample_rate:24000, prosody:{speed}};
+    body = {text, reference_id:voice, format:'pcm', sample_rate:24000, prosody:{speed}};
   }
   const response = await fetch(config.endpoint, {method:'POST', headers, redirect:'error',
     body:JSON.stringify(body),
@@ -88,19 +102,27 @@ async function synthesize(config, text, voice, speed, signal, onStage = () => {}
   const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
   if (!['application/octet-stream','audio/pcm','audio/x-pcm','audio/wav','audio/wave','audio/x-wav'].includes(type)) {
     await response.body?.cancel();
-    throw new VoiceError('TTS 返回的格式与 PCM 或 WAV 不符。');
+    const reported = /^[a-z0-9.+-]+\/[a-z0-9.+-]{1,48}$/.test(type) ? type : '未提供或无法识别';
+    throw new VoiceError('TTS 返回的格式与 PCM 或 WAV 不符（响应类型 ' + reported + '）。');
   }
   const audio = await boundedBytes(response.body);
+  const details = audioDetails(audio,type);
   onStage('正在转换 QQ 语音');
   const {encode, isWav, isSilk} = await import('silk-wasm');
   finishWavStream(audio);
   const wav = isWav(audio);
-  if (audio.length < 2 || (!wav && (audio.length % 2 || type.includes('wav') ||
-      /^(?:RIFF|ID3|OggS|fLaC)/.test(audio.toString('ascii',0,4))))) {
-    throw new VoiceError('TTS 返回的音频数据无效。');
+  let textResponse = /^\s*(?:<!doctype|<html)/i.test(audio.toString('ascii',0,32));
+  if (audio.length <= 65536 && /^\s*[\[{]/.test(audio.toString('ascii',0,16))) {
+    try { JSON.parse(audio.toString('utf8')); textResponse = true; } catch { /* PCM may start with any byte. */ }
+  }
+  if (audio.length < 2 || textResponse || (!wav && (audio.length % 2 || type.includes('wav') ||
+      /^(?:RIFF|RF64|ID3|OggS|fLaC)/.test(audio.toString('ascii',0,4))))) {
+    throw new VoiceError('TTS 返回的音频数据无效' + details + '。');
   }
   signal.throwIfAborted();
-  const encoded = await encode(audio, wav ? 0 : 24000);
+  let encoded;
+  try { encoded = await encode(audio, wav ? 0 : 24000); }
+  catch { throw new VoiceError('QQ 语音编码失败' + details + '。'); }
   if (!(encoded.duration > 0) || !isSilk(encoded.data)) throw new VoiceError('无法将音频转换为 QQ 语音。');
   return Buffer.from(encoded.data);
 }
