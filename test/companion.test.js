@@ -11,7 +11,8 @@ import { Companion } from '../src/engine.js';
 import { OpenAICompatible } from '../src/llm.js';
 import { OneBot, verifySignature } from '../src/qq.js';
 import { VoiceSettings } from '../src/voice.js';
-import { encode, isSilk } from 'silk-wasm';
+import { encode, isSilk, isWav } from 'silk-wasm';
+import { pcmToWav } from '@tencent-connect/qqbot-nodejs/protocol';
 import { startServer } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
 import { apply } from '../src/plugin.js';
@@ -235,6 +236,54 @@ test('OneBot recognizes signed-in peer audio, replies in kind and retains the sa
   assert.match(sent[2].data.text,/没能听清/);
   assert.equal(engine.user('owner').history.length,4);
   assert.equal(spoken.length,1);
+});
+
+test('Fish streamed WAV previews match complete audio and reject malformed or truncated responses', async t => {
+  const {engine,config} = await fixture(t);
+  engine.voice = await VoiceSettings.open(config.dataDir);
+  const pcm = Buffer.alloc(9600);
+  for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.round(9000 * Math.sin(i / 10)),2*i);
+  const wav = pcmToWav(pcm,24000);
+  let responseAudio = wav;
+  const server = createServer(async (req,res) => {
+    const body = await new Response(req).json();
+    assert.equal(body.format,'wav');
+    assert.equal(body.sample_rate,24000);
+    res.setHeader('Content-Type','audio/wav');
+    res.write(responseAudio.subarray(0,13));
+    res.end(responseAudio.subarray(13));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections(); return new Promise(resolve=>server.close(resolve));});
+  await engine.voice.update({...engine.voice.status('澜'),provider:'fish',model:'s2.1-pro-free',
+    endpoint:'http://127.0.0.1:' + server.address().port + '/v1/tts'},'澜');
+  const expected = await engine.voice.preview(engine);
+  const decoded = Buffer.from(expected.audio.split(',')[1],'base64');
+  assert.ok(isWav(decoded));
+  assert.ok(decoded.subarray(44).some(value=>value !== 0));
+  // Fish's current stream header and its former zero-length header.
+  for (const [riffSize,dataSize] of [[0xffffffff,0xffffffff],[36,0],[0,0],[0xffffffff,9600]]) {
+    responseAudio = Buffer.from(wav);
+    responseAudio.writeUInt32LE(riffSize,4);
+    responseAudio.writeUInt32LE(dataSize,40);
+    assert.equal(isWav(responseAudio),false);
+    assert.deepEqual(await engine.voice.preview(engine),expected);
+  }
+  // Optional, odd-sized metadata chunks must be walked with their padding.
+  const junk = Buffer.alloc(12);
+  junk.write('JUNK'); junk.writeUInt32LE(3,4);
+  responseAudio = Buffer.concat([wav.subarray(0,36),junk,wav.subarray(36)]);
+  responseAudio.writeUInt32LE(0xffffffff,4);
+  responseAudio.writeUInt32LE(0xffffffff,52);
+  assert.deepEqual(await engine.voice.preview(engine),expected);
+  for (const invalid of [wav.subarray(0,100), wav.subarray(0,44), Buffer.alloc(0), Buffer.from('not audio')]) {
+    responseAudio = invalid;
+    await assert.rejects(engine.voice.preview(engine),/音频数据无效/);
+  }
+  responseAudio = Buffer.from(wav.subarray(0,wav.length - 1));
+  responseAudio.writeUInt32LE(0xffffffff,4);
+  responseAudio.writeUInt32LE(0xffffffff,40);
+  await assert.rejects(engine.voice.preview(engine),/音频数据无效/);
 });
 
 test('voice secrets stay scoped to each endpoint and character voices survive restart', async t => {

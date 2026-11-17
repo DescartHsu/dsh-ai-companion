@@ -36,6 +36,32 @@ function voiceProblem(error, stage) {
   return stage + '失败' + (codes.length ? '（' + codes.join('，') + '）' : '') + '。';
 }
 
+function finishWavStream(audio) {
+  if (audio.length < 44 || audio.toString('ascii',0,4) !== 'RIFF' ||
+      audio.toString('ascii',8,12) !== 'WAVE') return;
+  const riffSize = audio.readUInt32LE(4);
+  let offset = 12;
+  while (offset + 8 <= audio.length) {
+    const id = audio.toString('ascii',offset,offset + 4);
+    const size = audio.readUInt32LE(offset + 4);
+    const start = offset + 8;
+    if (id === 'data' && (size === 0 || size === 0xffffffff)) {
+      // Fish streams use unknown lengths, and older servers use an empty
+      // WAV header. Once the response has ended, the remaining bytes are PCM.
+      if (riffSize === 0 || riffSize === 0xffffffff || riffSize === start - 8) {
+        audio.writeUInt32LE(audio.length - start,offset + 4);
+        audio.writeUInt32LE(audio.length - 8,4);
+      }
+      return;
+    }
+    if (start + size > audio.length) return;
+    offset = start + size + size % 2;
+  }
+  if (offset === audio.length && (riffSize === 0 || riffSize === 0xffffffff)) {
+    audio.writeUInt32LE(audio.length - 8,4);
+  }
+}
+
 async function synthesize(config, text, voice, speed, signal, onStage = () => {}) {
   if (!config.endpoint || !config.model || !voice) throw new VoiceError('请填写语音服务地址、模型和当前角色音色并保存。');
   onStage('正在请求语音服务');
@@ -67,6 +93,7 @@ async function synthesize(config, text, voice, speed, signal, onStage = () => {}
   const audio = await boundedBytes(response.body);
   onStage('正在转换 QQ 语音');
   const {encode, isWav, isSilk} = await import('silk-wasm');
+  finishWavStream(audio);
   const wav = isWav(audio);
   if (audio.length < 2 || (!wav && (audio.length % 2 || type.includes('wav') ||
       /^(?:RIFF|ID3|OggS|fLaC)/.test(audio.toString('ascii',0,4))))) {

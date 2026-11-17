@@ -121,7 +121,11 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
       fishRequests.push({body:JSON.parse(raw), model:req.headers.model, authorization:req.headers.authorization});
       if (req.headers.model === 'no-credit') { res.statusCode = 402; return res.end('private-fish-details'); }
       res.setHeader('Content-Type','audio/wav');
-      return res.end(pcmToWav(new Uint8Array(9600),24000));
+      const wav = pcmToWav(new Uint8Array(9600),24000);
+      wav.writeUInt32LE(0xffffffff,4);
+      wav.writeUInt32LE(0xffffffff,40);
+      res.write(wav.subarray(0,13));
+      return res.end(wav.subarray(13));
     }
     if (req.url === '/v1/audio/transcriptions') {
       recognized.push(raw);
