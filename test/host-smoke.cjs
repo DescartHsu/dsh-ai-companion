@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
+const {spawnSync} = require('node:child_process');
 async function main() {
   const root = process.env.DSH_SDK_ROOT;
   if (!root) { console.log('Host smoke skipped: DSH_SDK_ROOT not set'); return; }
@@ -17,6 +18,9 @@ async function main() {
   config.dataDir = dir; config.port = 0;
   process.env.COMPANION_API_TOKEN = 'host-smoke-only-01234567890123456789';
   fs.writeFileSync(configPath,JSON.stringify(config));
+  const previous = spawnSync(process.execPath,['-e','process.exit(0)'],{windowsHide:true});
+  assert.equal(previous.status,0);
+  fs.writeFileSync(path.join(dir,'engine.lock'),String(previous.pid));
   const ctx = new Context();
   try {
     // Minimal system-prompt dependency; no live desktop or model session.
@@ -34,7 +38,7 @@ async function main() {
     const names = ['companion_state','companion_chat','companion_memories','companion_remember','companion_forget'];
     if (ctx.tools.definitions) assert.equal([...ctx.tools.definitions()].length,names.length);
     else for (const name of names) assert.ok(ctx.tools.get(name), name);
-    assert.ok(fs.existsSync(path.join(dir,'engine.lock')));
+    assert.equal(fs.readFileSync(path.join(dir,'engine.lock'),'utf8'),String(process.pid));
     assert.equal(statusRoute.path, '/api/ai-companion/status');
     let status;
     statusRoute.handler({method: 'GET'}, {
@@ -47,7 +51,7 @@ async function main() {
     await fiber.await();
     assert.equal(fs.existsSync(path.join(dir,'engine.lock')),false);
     assert.equal(statusRoute, null);
-    return {ok:true, sdk:root, checks:['Loader default entry activation','real ToolsService registration','settings route and disposal','dispose releases lock']};
+    return {ok:true, sdk:root, checks:['recover dead legacy PID','Loader default entry activation','real ToolsService registration','settings route and disposal','dispose releases lock']};
   } finally { ctx.fiber.dispose(); await ctx.fiber.await(); await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}).catch(()=>{}); }
 }
 main().then(result=>{

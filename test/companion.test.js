@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { Companion } from '../src/engine.js';
 import { OpenAICompatible } from '../src/llm.js';
 import { OneBot, verifySignature } from '../src/qq.js';
@@ -87,6 +89,62 @@ test('exclusive data lock and malformed state fail safely',async t=>{
   const {config,engine}=await fixture(t); await assert.rejects(new Companion(config,{}).start(),{code:'EEXIST'});
   await engine.stop();await writeFile(join(config.dataDir,'state.json'),'broken'); await assert.rejects(new Companion(config,{}).start());
   assert.equal(await readFile(join(config.dataDir,'state.json'),'utf8'),'broken');
+});
+test('a killed engine leaves a recoverable legacy PID marker; only one competing process takes over', {timeout:20000}, async t => {
+  const {config,engine} = await fixture(t);
+  await engine.remember('owner','重启后保留');
+  await engine.stop();
+  const program = [
+    'import {Companion} from ' + JSON.stringify(new URL('../src/engine.js', import.meta.url).href) + ';',
+    'const engine = new Companion(JSON.parse(process.argv[1]), {});',
+    'try { await engine.start(); } catch(e) { process.send({error:e.message, code:e.code}); process.disconnect(); }',
+    'if (engine.ownsLock) {',
+    '  process.once("message",async()=>{await engine.stop(); process.disconnect();});',
+    '  process.send({memory:engine.user("owner").memories[0].text});',
+    '}'
+  ].join('\n');
+  const children = [];
+  function launch() {
+    const child = spawn(process.execPath,['--input-type=module','-e',program,JSON.stringify(config)],
+      {stdio:['ignore','ignore','inherit','ipc'],windowsHide:true});
+    children.push(child);
+    return {child, message:once(child,'message').then(([m])=>m), exit:once(child,'exit')};
+  }
+  t.after(()=>{for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill();});
+  const original = launch();
+  assert.equal((await original.message).memory,'重启后保留');
+  original.child.kill('SIGKILL');
+  await original.exit;
+  const marker = join(config.dataDir,'engine.lock');
+  assert.equal(await readFile(marker,'utf8'),String(original.child.pid));
+  const attempts = Array.from({length:5},launch);
+  const outcomes = await Promise.all(attempts.map(a=>a.message));
+  assert.equal(outcomes.filter(m=>m.memory === '重启后保留').length,1);
+  const winner = attempts[outcomes.findIndex(m=>m.memory)];
+  assert.equal(await readFile(marker,'utf8'),String(winner.child.pid));
+  for (const result of outcomes.filter(m=>!m.memory)) {
+    assert.equal(result.code,'EEXIST');
+    assert.ok(result.error.includes(String(winner.child.pid)));
+  }
+  winner.child.send('stop');
+  await Promise.all(attempts.map(a=>a.exit));
+  await assert.rejects(readFile(marker),{code:'ENOENT'});
+});
+
+test('reload waits for disposal; an unreadable owner identity is preserved',async t=>{
+  const {engine,config} = await fixture(t);
+  const next = new Companion(config,{});
+  const start = next.start();
+  await new Promise(resolve=>setTimeout(resolve,200));
+  await Promise.all([engine.stop(),engine.stop()]);
+  await start;
+  await engine.stop();
+  const marker = join(config.dataDir,'engine.lock');
+  assert.equal(await readFile(marker,'utf8'),String(process.pid));
+  await next.stop();
+  await writeFile(marker,'');
+  await assert.rejects(new Companion(config,{}).start(),/缺少有效进程号/);
+  assert.equal(await readFile(marker,'utf8'),'');
 });
 test('heartbeat recovers and clamps after idle time; input validation',async t=>{
   const {engine}=await fixture(t); engine.data.state.mood=-1; engine.data.state.energy=0;

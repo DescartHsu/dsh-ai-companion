@@ -48,7 +48,7 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-体验本文的 0.1.16 语音功能请使用下方开发版压缩包。旧版 npm 安装示例为
+体验本文的 0.1.17 开发版请使用下方压缩包。旧版 npm 安装示例为
 
 ```powershell
 dsh plugin --profile desktop add dsh-ai-companion@0.1.8
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add dsh-ai-companion@0.1.8
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add "./dsh-ai-companion-0.1.16.tgz"
+dsh plugin --profile desktop add "./dsh-ai-companion-0.1.17.tgz"
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
@@ -67,7 +67,7 @@ dsh plugin --profile desktop add "./dsh-ai-companion-0.1.16.tgz"
 4. 打开 DSH 设置，在左侧选择「AI伙伴」。右侧标题显示当前运行的插件版本。在「角色状态」点击角色名旁的「改名」，输入新名字并保存，下一次聊天就会使用这个名字。也可在聊天中请求：“调用 companion_state 查看角色状态”。
 5. 卸载：从 bundles 数组去掉本插件，再运行 `dsh plugin --profile desktop remove dsh-ai-companion` 并重启。数据独立保存，不随包卸载删除。
 
-默认数据位置 `%USERPROFILE%\.dsh\ai-companion\state.json`。先备份再修改；不要并发手工编辑。异常退出可能留下 `engine.lock`，先确认没有实例使用该目录，再手工删除锁。损坏 JSON 会拒绝启动，不自动覆盖。
+默认角色数据在 `%USERPROFILE%\.dsh\ai-companion\state.json`。每个数据目录同时只允许一个 AI伙伴实例运行。插件重启时会自动回收已退出进程留下的 `engine.lock`，包括旧版本留下的进程号锁。如果提示某个进程正在使用目录，请先关闭对应的独立实例或 DSH，再启用插件。如果明确提示锁缺少有效进程号，请完全退出使用此目录的实例，再将锁文件改名备份。角色数据与锁文件分开保存。
 
 ## QQ 私聊语音
 

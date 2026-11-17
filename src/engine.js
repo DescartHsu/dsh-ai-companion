@@ -1,7 +1,8 @@
-import { mkdir, readFile, writeFile, rename, open, unlink } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { acquireEngineLock } from './engine-lock.js';
 
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 export class InvalidCharacterName extends Error {}
@@ -11,16 +12,16 @@ export class Companion extends EventEmitter {
     await mkdir(this.config.dataDir, {recursive: true});
     this.path = join(this.config.dataDir, 'state.json');
     this.lockPath = join(this.config.dataDir, 'engine.lock');
-    this.lock = await open(this.lockPath, 'wx');
+    await acquireEngineLock(this.lockPath);
+    this.ownsLock = true;
     try {
-      await this.lock.writeFile(String(process.pid));
       try { this.data = JSON.parse(await readFile(this.path, 'utf8')); }
       catch (e) { if (e.code !== 'ENOENT') throw e; this.data = {version: 1, users: {}, state: {mood: 0, energy: 80, trust: 0, bpm: 72, lastTick: Date.now()}}; }
       if (this.data.version !== 1 || !this.data.users || !this.data.state || !['mood','energy','trust','bpm','lastTick'].every(k => Number.isFinite(this.data.state[k]))) throw new Error('Invalid state file; restore backup');
       this.timer = setInterval(() => this.run(() => this.tick()).catch(() => this.emit('fault', 'Heartbeat persistence failed')), this.config.heartbeatMs);
       this.timer.unref();
       return this;
-    } catch (e) { await this.lock.close(); await unlink(this.lockPath); throw e; }
+    } catch (e) { await this.releaseLock(); throw e; }
   }
   run(fn) {
     if (this.closed) return Promise.reject(new Error('Engine stopped'));
@@ -100,5 +101,19 @@ export class Companion extends EventEmitter {
     return true;
   }); }
   clear(id) { return this.run(async () => { this.user(id); delete this.data.users[id]; await this.save(); }); }
-  async stop() { if (this.closed) return; this.closed = true; clearInterval(this.timer); this.abort.abort(); await this.queue; await this.lock?.close(); if (this.lock) await unlink(this.lockPath); }
+  async releaseLock() {
+    if (this.ownsLock) {
+      await unlink(this.lockPath);
+      this.ownsLock = false;
+    }
+  }
+  stop() {
+    if (!this.stopping) {
+      this.closed = true;
+      clearInterval(this.timer);
+      this.abort.abort();
+      this.stopping = this.queue.then(() => this.releaseLock());
+    }
+    return this.stopping;
+  }
 }
