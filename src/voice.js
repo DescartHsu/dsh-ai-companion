@@ -13,9 +13,11 @@ function audioEndpoint(value, method) {
   let url;
   try { url = new URL(value); } catch { throw new VoiceError('请输入完整的语音服务地址。'); }
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) || url.username || url.password || url.search || url.hash) {
+  if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) || url.username || url.password ||
+      (method !== 'speech' && url.search) || url.hash) {
     throw new VoiceError('远程语音服务需要 HTTPS。本机服务可使用 HTTP，密钥请填入 API Key 栏。');
   }
+  if (method === 'speech') return value.trim();
   const path = url.pathname.replace(/\/+$/, '');
   const suffix = '/audio/' + method;
   url.pathname = path.endsWith(suffix) ? path : (path || '/v1') + suffix;

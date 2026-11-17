@@ -339,8 +339,9 @@ window.__ModuleLoader__.load({
             ...[['follow','跟随来信（语音回语音，文字回文字）'], ['text','仅文字'], ['voice','仅语音'], ['both','文字＋语音']]
               .map(([id,label])=>h('option',{key:id,value:id},label))))),
         h('section', {className:'ac-card'}, h('h3', null, '语音合成'),
+          h('p', null, '填写完整的 TTS 请求地址，保存后按该地址调用。'),
           h('div', {className:'ac-fields'},
-            field('endpoint','TTS 服务地址','https://服务地址/v1','url',spoken),
+            field('endpoint','TTS 服务地址','https://服务地址/v1/audio/speech','url',spoken),
             field('model','TTS 模型','填写服务商的模型 ID','text',spoken),
             field('apiKey','TTS API Key',settings.hasKey && value.endpoint === settings.endpoint ? '已保存，留空沿用' : '本机免密服务可留空','password'))),
         h('section', {className:'ac-card'}, h('h3', null, value.character + '的声音'),

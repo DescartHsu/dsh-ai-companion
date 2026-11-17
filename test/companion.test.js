@@ -193,6 +193,7 @@ test('OneBot recognizes signed-in peer audio, replies in kind and retains the sa
       res.setHeader('content-type','application/json');
       return res.end(JSON.stringify({text:heard.length === 1 ? '今天开心' : ''}));
     }
+    assert.equal(req.url,'/custom/tts/?version=2&voice=custom%2Fname');
     const speech = await new Response(req).json();
     spoken.push(speech);
     res.setHeader('content-type','audio/pcm');
@@ -203,8 +204,11 @@ test('OneBot recognizes signed-in peer audio, replies in kind and retains the sa
   const base = 'http://127.0.0.1:' + http.address().port;
   const current = engine.voice.status('澜');
   assert.equal(current.mode,'follow');
-  await engine.voice.update({...current,endpoint:base,model:'speaker',female:'voice-one',emotion:false,
+  const endpoint = base + '/custom/tts/?version=2&voice=custom%2Fname';
+  await engine.voice.update({...current,endpoint,model:'speaker',female:'voice-one',emotion:false,
     asrEndpoint:base,asrModel:'listener',asrKey:'listen-key'},'澜');
+  engine.voice = await VoiceSettings.open(config.dataDir);
+  assert.equal(engine.voice.status('澜').endpoint,endpoint);
   const silk = await encode(Buffer.alloc(4800),24000);
   const bot = new OneBot({baseUrl:base,allowedUsers:['123'],ownerQQ:'123'},engine,async (url,opts)=>{
     if (url.endsWith('/get_record')) {
@@ -250,6 +254,12 @@ test('voice secrets stay scoped to each endpoint and character voices survive re
   const changed = await voice.update({...status,endpoint:'https://new.example/v1'},'澜');
   assert.equal(changed.hasKey,false); assert.equal(changed.hasAsrKey,true);
   assert.equal(changed.asrEndpoint,'https://listener.example/v1/audio/transcriptions');
+  for (const endpoint of ['https://speaker.example','https://speaker.example/v1','https://speaker.example/tts/',
+    'https://speaker.example/v1/audio/speech','http://127.0.0.1:8880/']) {
+    await voice.update({...base,endpoint:'  ' + endpoint + '  '},'澜');
+    voice = await VoiceSettings.open(config.dataDir);
+    assert.equal(voice.status('澜').endpoint,endpoint);
+  }
 });
 
 test('OneBot sends a generated image as an image segment once to the requesting QQ', async t => {

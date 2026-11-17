@@ -321,7 +321,7 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   assert.equal(changed.hasKey,false);
   engine.voice = await VoiceSettings.open(dir);
   engine.snapshot = () => ({mood:1});
-  const voiceConfig = {...engine.voice.status('阿澈'), endpoint:base, model:'speaker', male:'custom-voice', apiKey:'speech-key'};
+  const voiceConfig = {...engine.voice.status('阿澈'), endpoint:base + '/v1/audio/speech', model:'speaker', male:'custom-voice', apiKey:'speech-key'};
   await engine.voice.update(voiceConfig, '阿澈');
   engine.harnessRouting.conversation = () => ({complete:async () => '我听到了。'});
   const voice = {content:'',attachments:[{content_type:'voice',filename:'a.silk',asr_refer_text:'你还记得我吗？'}]};

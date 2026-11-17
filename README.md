@@ -48,7 +48,7 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-体验本文的 0.1.17 开发版请使用下方压缩包。旧版 npm 安装示例为
+体验本文的 0.1.18 开发版请使用下方压缩包。旧版 npm 安装示例为
 
 ```powershell
 dsh plugin --profile desktop add dsh-ai-companion@0.1.8
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add dsh-ai-companion@0.1.8
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add "./dsh-ai-companion-0.1.17.tgz"
+dsh plugin --profile desktop add "./dsh-ai-companion-0.1.18.tgz"
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
@@ -73,7 +73,7 @@ dsh plugin --profile desktop add "./dsh-ai-companion-0.1.17.tgz"
 
 在 **设置 → AI伙伴 → 语音** 保留默认的 **跟随来信**。你打字，她回文字；你发语音，她听完后用角色音色发一条 QQ 语音。两种输入使用同一个 QQ 身份、工作区或聊天模型。语音里提出画图请求也可以收到图片。
 
-1. 在「语音合成」填写兼容 OpenAI Audio Speech 的服务地址、模型和该服务的 API Key。本机服务可填如 `http://127.0.0.1:8880/v1`，如果免密可留空 Key。服务需支持 `POST /audio/speech`，并返回 24 kHz 单声道 16 位小端 PCM 或 WAV。插件内置 QQ SILK 编码。
+1. 在「语音合成」填写完整的 TTS 请求地址、模型和该服务的 API Key。地址按输入保存和调用，支持自定义路径、末尾斜杠与查询参数。例如标准地址 `https://服务地址/v1/audio/speech`，或本机服务的 `http://127.0.0.1:8880/tts`。已有地址可直接在设置中修改，修改地址时需重新填写对应的 API Key。本机免密服务可留空 Key。服务接收兼容 OpenAI Audio Speech 的 JSON 请求，并返回 24 kHz 单声道 16 位小端 PCM 或 WAV。插件内置 QQ SILK 编码。
 2. 在角色名下填写服务商提供的音色 ID。配置按角色名保存，切换性别会使用该角色对应的音色。「随角色心情调整语速」将朗读速度调整到 0.85～1.15 倍。
 3. 官方 QQ 语音若自带转写，会直接用于对话。若希望处理没有转写的语音，或使用 OneBot，再填写兼容 `POST /audio/transcriptions` 的识别服务地址、模型和独立密钥。它接收音频文件并返回含 `text` 字段的 JSON。本机识别服务也支持回环 HTTP。
 4. 点击「保存语音设置」，下一条私聊即生效。需要固定输出时可选「仅文字」「仅语音」或「文字＋语音」。识别失败时会请你重发，合成或语音发送失败时会发回原回复文字。文字已经发出时不会因朗读失败再发一次。
