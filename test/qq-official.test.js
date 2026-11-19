@@ -9,7 +9,7 @@ import test from 'node:test';
 import { WebSocketServer } from 'ws';
 import { QQBot } from '@tencent-connect/qqbot-nodejs';
 import { startOfficialQQ } from '../src/qq-official.js';
-import { createQQSettings, managedQQ } from '../src/qq-settings.js';
+import { createQQSettings, loadScheduleRoutes, managedQQ } from '../src/qq-settings.js';
 import { startServer } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
 import { ImageGeneration, imagePrompt } from '../src/image-generation.js';
@@ -182,9 +182,9 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   const dir = await mkdtemp(join(tmpdir(), 'qq-settings-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
   const config = {qq: {...qq, enabled: false}, dataDir: dir, ownerId: 'owner'};
-  const official = createQQSettings(config, engine, (settings, activeEngine) =>
+  const official = createQQSettings(config, engine, (settings, activeEngine, bindSchedule) =>
     startOfficialQQ(settings, activeEngine, options => new QQBot({...options,
-      baseUrl: base, tokenBaseUrl: base, reconnect: {delays: [20]}})));
+      baseUrl: base, tokenBaseUrl: base, reconnect: {delays: [20]}}), bindSchedule));
   assert.equal(official.status().mode, 'disabled');
   await official.update({action: 'connect', appId: qq.appId, appSecret: 'local-secret'});
   assert.ok(!JSON.stringify(official.status()).includes('local-secret'));
@@ -479,8 +479,30 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   }]);
   await official.update({...pushConfig,taskIds:[]});
   completeScheduledTurn();
+  engine.harnessRouting.conversation = (_route,_appId,sender,_signal,bindSchedule) => ({complete:async () => {
+    await bindSchedule([sender === 'visitor' ? 'schedule-weather' : 'schedule-friend']);
+    return '已创建定时任务。';
+  }});
+  dispatch('outsider','33',{content:'每天推送'});
+  dispatch('visitor','34',{content:'每天推送天气'});
+  dispatch('friend','35',{content:'每天推送日程'});
+  await until(()=>replies.some(r=>r.body.msg_id === '34') && replies.some(r=>r.body.msg_id === '35'));
+  const bindings = await loadScheduleRoutes(dir);
+  assert.deepEqual(bindings,{'1234':{'schedule-weather':'visitor','schedule-friend':'friend'}});
+  const restarted = createQQSettings({dataDir:dir,qq:await managedQQ(dir)},engine,
+    () => ({status:()=>({}),close(){}}),undefined,bindings);
+  assert.equal(restarted.scheduleTarget(['schedule-weather']).openId,'visitor');
+  assert.equal(restarted.scheduleTarget(['schedule-friend']).openId,'friend');
+  assert.equal(restarted.scheduleTarget(['schedule-weather','schedule-friend']),null);
+  await restarted.close();
+  const beforeAutomatic = replies.length;
+  completeScheduledTurn();
+  await until(()=>replies.length === beforeAutomatic + 1);
+  assert.deepEqual(replies.at(-1),{
+    path:'/v2/users/visitor/messages',body:{content:'今天晴，18 到 24 度。',msg_type:0}
+  });
   await official.update({action: 'disconnect'});
-  assert.equal(replies.length,beforePush+1);
+  assert.equal(replies.length,beforePush+4);
   assert.equal(official.status().mode, 'disabled');
   assert.equal((await managedQQ(dir)).enabled, false);
   assert.equal((await loadConfig(configFile)).qq.enabled, false);

@@ -177,55 +177,6 @@ window.__ModuleLoader__.load({
           h('button', {type: 'submit', className: 'ac-primary', disabled: busy || picking || (mode === 'dsh' && (!catalog || !qq.harnessAvailable))}, '保存会话设置')),
         notice && h('p', {role: 'status'}, notice));
     }
-    function SchedulePushSettings({qq, refresh}) {
-      const [tasks, setTasks] = React.useState(null);
-      const [draft, setDraft] = React.useState(null);
-      const [notice, setNotice] = React.useState('');
-      const [busy, setBusy] = React.useState(false);
-      const value = draft ?? qq.schedulePush ?? {openId:qq.ownerOpenId || '', taskIds:[]};
-      async function submit(action, input) {
-        setBusy(true);
-        setNotice('');
-        try {
-          const res = await fetch('/api/ai-companion/qq', {method:'POST', headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({...input, action, appId:qq.appId})});
-          const result = await res.json();
-          if (!res.ok) throw new Error(result.error || '操作失败，请重试。');
-          if (action === 'scheduleCatalog') {
-            setTasks(result);
-            setDraft({...value, taskIds:value.taskIds.filter(id => result.some(task => task.id === id))});
-          } else {
-            setDraft(result.schedulePush ?? {openId:value.openId, taskIds:[]});
-            setNotice(result.schedulePush ? '推送设置已保存。' : '定时推送已关闭。');
-            refresh();
-          }
-        } catch (error) { setNotice(error.message || '操作失败，请重试。'); }
-        finally { setBusy(false); }
-      }
-      return h('form',{className:'ac-card','aria-label':'定时任务推送',onSubmit:event=>{
-        event.preventDefault();
-        void submit('schedulePush',value);
-      }},
-        h('header',{className:'ac-section-head'},h('h3',null,'定时任务推送'),
-          h('button',{type:'button',disabled:busy,onClick:()=>submit('scheduleCatalog')},tasks ? '刷新任务列表' : '加载定时任务')),
-        h('p',null,'选中的 DSH 定时任务完成后，答复也会发到手机 QQ。请在 QQ 机器人资料页开启「允许主动发送」。'),
-        h('label',{className:'ac-field'},'QQ 收件账号',h('select',{value:value.openId,disabled:busy,
-          onChange:event=>setDraft({...value,openId:event.target.value})},
-          h('option',{value:''},'请选择已授权账号'),
-          ...(qq.allowedUsers ?? []).map(id=>h('option',{key:id,value:id},id === qq.ownerOpenId ? id + ' · 主人账号' : id)))),
-        tasks?.length === 0 && h('p',null,'暂无定时任务，请先在 DSH 创建。'),
-        tasks?.map(task=>h('label',{key:task.id,className:'ac-check'},
-          h('input',{type:'checkbox',checked:value.taskIds.includes(task.id),disabled:busy,onChange:event=>{
-            const taskIds = event.target.checked ? [...value.taskIds,task.id] : value.taskIds.filter(id=>id !== task.id);
-            setDraft({...value,taskIds});
-          }}), h('span',null,task.title,task.status !== 'active' && h('small',null,task.status === 'paused' ? '已暂停' : '已结束')))),
-        h('p',{role:'status'},qq.lastPush ? new Date(qq.lastPush.time).toLocaleTimeString() + ' · ' + qq.lastPush.status :
-          qq.schedulePush ? '已启用 ' + qq.schedulePush.taskIds.length + ' 项任务。' : '定时任务推送未开启。'),
-        h('div',{className:'ac-form-foot'},
-          qq.schedulePush && h('button',{type:'button',disabled:busy,onClick:()=>submit('schedulePush',{openId:'',taskIds:[]})},'关闭推送'),
-          h('button',{type:'submit',className:'ac-primary',disabled:busy || tasks === null || Boolean(value.taskIds.length && !value.openId)},'保存推送设置')),
-        notice && h('p',{role:'status'},notice));
-    }
     function QQPanel({qq, refresh, pickDirectory}) {
       const [appId, setAppId] = React.useState(null);
       const [secret, setSecret] = React.useState('');
@@ -292,7 +243,15 @@ window.__ModuleLoader__.load({
                 value: secret, onChange: event => setSecret(event.target.value)})),
               h('button', {type: 'submit', disabled: busy}, '保存并连接')),
             h(ConversationSettings, {key: qq.appId, qq, refresh, pickDirectory}),
-            qq.mode === 'official' && qq.scheduleAvailable && h(SchedulePushSettings, {key:'schedule-' + qq.appId,qq,refresh}),
+            qq.mode === 'official' && qq.scheduleAvailable && h('section',{className:'ac-card','aria-label':'QQ 主动推送'},
+              h('h3',null,'QQ 主动推送'),
+              h('p',null,qq.harness ? '直接在 QQ 私聊说「每天早上 8 点发天气预报」。任务结果会发回同一个 QQ 私聊。'
+                : '选择「DSH 工作区与模型」作为回复方式后，即可在 QQ 私聊创建定时任务。'),
+              h('p',null,'在手机 QQ 的机器人资料页开启「允许主动发送」。'),
+              qq.lastPush && h('p',{role:'status'},new Date(qq.lastPush.time).toLocaleTimeString() + ' · ' + qq.lastPush.status),
+              qq.schedulePush && h('button',{type:'button',disabled:busy,onClick:()=>save({
+                action:'schedulePush',appId:qq.appId,taskIds:[]
+              })},'关闭旧版手动推送')),
             (qq.connection === 'connected' || qq.allowedUsers?.length > 0) && h('section', {className: 'ac-card'},
               h('header', {className: 'ac-section-head'}, h('h3', null, '账号与权限')),
               qq.connection === 'connected' && h(React.Fragment, null,

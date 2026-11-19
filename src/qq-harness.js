@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { createdScheduleIds } from './qq-schedule.js';
 
 // Only fixed diagnostic text may cross the host boundary into QQ settings.
 export class QQSessionError extends Error {}
@@ -31,7 +32,7 @@ function turnText(events, turn) {
   return reason.kind === 'max-tokens' ? text + '\n（已达到本轮输出上限）' : text;
 }
 
-async function runTurn(ctx, agent, handle, messages, signal, route, presets) {
+async function runTurn(ctx, agent, handle, messages, signal, route, presets, bindSchedule) {
   // Start the temporary persona and tool restrictions at an idle boundary.
   while (agent.status !== 'idle') await abortable(agent.whenIdle(), signal);
   signal.throwIfAborted();
@@ -52,6 +53,8 @@ async function runTurn(ctx, agent, handle, messages, signal, route, presets) {
   try {
     remove.push(agent.ctx.tools.restrict({deny: companionTools}));
     remove.push(agent.ctx.systemPrompt.section({name: 'ai-companion:persona', order: 50, text: messages[0].content}));
+    if (bindSchedule) remove.push(agent.ctx.systemPrompt.section({name:'ai-companion:qq-schedule',order:51,
+      text:'这是 QQ 私聊。只有用户明确要求创建定时任务时，调用 DSH 原生 schedule_create。任务正文写清到时要实际执行并输出的内容，优先使用独立的复用会话 new_once。创建成功后，插件会自动把每次结果主动发到发起请求的 QQ 私聊。回复用户时说明任务时间和时区；时间、时区或地点不明确时先询问。'}));
     remove.push(agent.ctx.on('agent/inbox/claimed', ({message, turn: claimedTurn}) => {
       if (message.id === id) turn = claimedTurn;
       else otherTurns.add(claimedTurn);
@@ -72,13 +75,27 @@ async function runTurn(ctx, agent, handle, messages, signal, route, presets) {
   try {
     await abortable(handle ? idle : Promise.race([finished.promise, idle]), signal);
     if (otherTurns.has(turn)) throw new QQSessionError('本轮还包含其他输入，回复已留在 DSH 会话中。请重新发送。');
-    return turnText(agent.session.snapshotEvents(offset), turn);
+    const events = agent.session.snapshotEvents(offset);
+    const created = bindSchedule ? createdScheduleIds(events, turn) : [];
+    if (created.length) {
+      try { await bindSchedule(created); }
+      catch { return '定时任务已在 DSH 创建，但未能绑定 QQ 推送。请在 DSH 检查任务后再试，避免重复创建。'; }
+      return created.length === 1
+        ? safeScheduleReply(events, turn) + '\n任务结果会主动发到这个 QQ 私聊。'
+        : safeScheduleReply(events, turn) + '\n这 ' + created.length + ' 项任务的结果会主动发到这个 QQ 私聊。';
+    }
+    return turnText(events, turn);
   } finally {
     if (signal.aborted) {
       if (!handle) agent.inbox.remove(id);
       else agent.cancel({kind: 'user'});
     }
   }
+}
+
+function safeScheduleReply(events, turn) {
+  try { return turnText(events,turn); }
+  catch { return '定时任务已创建，可在 DSH 查看。'; }
 }
 
 export function createHarnessRouting(ctx, config) {
@@ -111,7 +128,7 @@ export function createHarnessRouting(ctx, config) {
     }
     return {workspaceId: workspace?.id ?? '', model: model ? {provider: model.provider, model: model.model} : null, preset};
   }
-  function conversation(route, appId, sender, botSignal) {
+  function conversation(route, appId, sender, botSignal, bindSchedule) {
     return {async complete(messages, engineSignal) {
       const signal = AbortSignal.any([engineSignal, botSignal, AbortSignal.timeout(180_000)]);
       signal.throwIfAborted();
@@ -156,7 +173,7 @@ export function createHarnessRouting(ctx, config) {
           try { await workspace.attachSession(sessionId); }
           catch { throw new QQSessionError('QQ 会话未能加入所选工作区，请检查工作区目录是否可访问。'); }
         }
-        return await runTurn(ctx, agent, handle, messages, signal, {provider, model, preset}, presets);
+        return await runTurn(ctx, agent, handle, messages, signal, {provider, model, preset}, presets, bindSchedule);
       } finally {
         if (handle) await handle.dispose();
       }

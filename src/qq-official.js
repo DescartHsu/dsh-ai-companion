@@ -16,7 +16,7 @@ function replyProblem(error, harness) {
   return 'AI伙伴未能生成回复，请检查模型配置。';
 }
 
-export function startOfficialQQ(config, engine, createBot = options => new QQBot(options)) {
+export function startOfficialQQ(config, engine, createBot = options => new QQBot(options), bindSchedule) {
   const bot = createBot({
     appId: config.appId,
     appSecret: config.appSecret || process.env[config.appSecretEnv],
@@ -99,7 +99,9 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
             let llm;
             if (harness) {
               if (!engine.harnessRouting) throw new QQSessionError('DSH 会话服务尚未就绪。');
-              llm = engine.harnessRouting.conversation(harness, config.appId, senderId, controller.signal);
+              const bind = bindSchedule && engine.scheduleCatalog
+                ? ids => bindSchedule(config.appId, senderId, ids) : undefined;
+              llm = engine.harnessRouting.conversation(harness, config.appId, senderId, controller.signal, bind);
             }
             return engine.chat(identity, input, llm, instruction);
           }, () => { activity.status = '正在生成图片'; });

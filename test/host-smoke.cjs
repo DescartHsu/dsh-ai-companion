@@ -52,7 +52,7 @@ async function main() {
     assert.ok(status.state.bpm > 0);
     const pushes = [];
     const target = {taskIds:['schedule-weather']};
-    const {observeScheduleReplies} = require('../src/qq-schedule.js');
+    const {createdScheduleIds,observeScheduleReplies} = require('../src/qq-schedule.js');
     await ctx.plugin(child => observeScheduleReplies(child, {
       scheduleTarget:()=>target, pushScheduleReply:(_target,text)=>pushes.push(text)
     })).await();
@@ -65,6 +65,20 @@ async function main() {
       source:{provider:'test',model:'test'},content:[{type:'text',text:'今天晴。'}]},stream:[]},{surfaceOp:'append'});
     session.append('turn/end',{turn:1,reason:{kind:'completed'}});
     assert.deepEqual(pushes,['今天晴。']);
+    const offset = session.seq;
+    const toolOutput = id => [{type:'text',text:JSON.stringify({id,status:'active'})}];
+    session.append('turn/start',{turn:2});
+    session.append('tool/call',{turn:2,step:1,name:'schedule_create',callId:'call-weather',arguments:'{}'});
+    session.append('tool/result',{turn:2,step:1,message:{id:'result-weather',role:'tool',
+      source:{callId:'call-weather'},content:toolOutput('schedule-weather')}},{surfaceOp:'append'});
+    session.append('tool/call',{turn:2,step:2,name:'run_code',callId:'call-code',arguments:'{}'});
+    session.append('tool/ptc-dispatch',{rootCallId:'call-code',parentCallId:'call-code',subCallId:'sub-call',
+      name:'schedule_create',arguments:{},isError:false,content:toolOutput('schedule-ptc')});
+    session.append('tool/ptc-dispatch',{rootCallId:'call-code',parentCallId:'call-code',subCallId:'failed-call',
+      name:'schedule_create',arguments:{},isError:true,content:toolOutput('schedule-failed')});
+    session.append('turn/end',{turn:2,reason:{kind:'completed'}});
+    assert.deepEqual(createdScheduleIds(session.snapshotEvents(offset),2),['schedule-weather','schedule-ptc']);
+    assert.deepEqual(createdScheduleIds(session.snapshotEvents(offset),3),[]);
     fiber.dispose();
     await fiber.await();
     assert.equal(fs.existsSync(path.join(dir,'engine.lock')),false);

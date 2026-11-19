@@ -12,13 +12,21 @@ export async function managedQQ(dataDir) {
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
+export async function loadScheduleRoutes(dataDir) {
+  try { return JSON.parse(await readFile(join(dataDir,'qq-schedules.private.json'),'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return {}; throw error; }
+}
+
 export class QQInputError extends Error {}
 
-export function createQQSettings(config, engine, start = startOfficialQQ, scan = startQrConnect) {
+export function createQQSettings(config, engine,
+  start = (settings, worker, bind) => startOfficialQQ(settings,worker,undefined,bind),
+  scan = startQrConnect, routes = {}) {
   let qq = config.qq ?? {};
-  let bot = qq.enabled && qq.mode === 'official' ? start(qq, engine) : null;
   let queue = Promise.resolve();
   let closing = false;
+  let bindingWrites = Promise.resolve();
+  let bot = qq.enabled && qq.mode === 'official' ? start(qq, engine, bindSchedule) : null;
   let attempt;
   let scanState = null;
   let scannedUser = null;
@@ -83,13 +91,30 @@ export function createQQSettings(config, engine, start = startOfficialQQ, scan =
       ...gateway, pairedOpenId: gateway?.pairedOpenId || scannedUser, scan: scanState
     };
   }
-  async function persist(next) {
-    const path = join(config.dataDir, 'qq-official.private.json');
+  async function persist(next, filename = 'qq-official.private.json') {
+    const path = join(config.dataDir,filename);
     const temp = path + '.' + randomUUID() + '.tmp';
     try {
       await writeFile(temp, JSON.stringify(next, null, 2), {flag: 'wx', mode: 0o600});
       await rename(temp, path);
     } finally { await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
+  }
+  function bindSchedule(appId, openId, taskIds) {
+    const work = bindingWrites.then(async () => {
+      if (closing || !qq.enabled || qq.appId !== appId || !qq.allowedUsers?.includes(openId)) {
+        throw new QQInputError('QQ 账号已变化，无法绑定定时任务。');
+      }
+      const owned = {...routes[appId]};
+      for (const id of taskIds) {
+        if (owned[id] && owned[id] !== openId) throw new QQInputError('该任务已绑定其他 QQ 私聊。');
+        owned[id] = openId;
+      }
+      const next = {...routes,[appId]:owned};
+      await persist(next,'qq-schedules.private.json');
+      routes = next;
+    });
+    bindingWrites = work.catch(() => {});
+    return work;
   }
   async function apply(input, fromScan) {
     if (closing) throw new QQInputError('插件正在关闭');
@@ -170,19 +195,26 @@ export function createQQSettings(config, engine, start = startOfficialQQ, scan =
       qq = next;
       config.qq = next;
       lastPush = null;
-      if (next.enabled) bot = start(next, engine);
+      if (next.enabled) bot = start(next, engine, bindSchedule);
     }
     return status();
   }
-  function scheduleTarget() {
-    const target = qq.schedulePush;
-    return !closing && bot && target?.taskIds?.length && qq.allowedUsers?.includes(target.openId) ? target : null;
+  function scheduleTarget(taskIds) {
+    if (closing || !bot || !taskIds.length) return null;
+    const targets = taskIds.map(id => routes[qq.appId]?.[id] ??
+      (qq.schedulePush?.taskIds.includes(id) ? qq.schedulePush.openId : null));
+    const openId = targets[0];
+    if (!openId || !qq.allowedUsers?.includes(openId) || targets.some(id => id !== openId)) return null;
+    return {appId:qq.appId, openId, taskIds};
+  }
+  function targetStillValid(target) {
+    return qq.appId === target.appId && scheduleTarget(target.taskIds)?.openId === target.openId;
   }
   return {
     status,
     scheduleTarget,
     pushScheduleReply(target, text) {
-      if (!target || target !== scheduleTarget()) return;
+      if (!targetStillValid(target)) return;
       const activeBot = bot;
       if (pendingPushes >= 16) {
         lastPush = {time:Date.now(), status:'推送队列已满，本次结果可在桌面查看。'};
@@ -190,7 +222,7 @@ export function createQQSettings(config, engine, start = startOfficialQQ, scan =
       }
       pendingPushes++;
       pushQueue = pushQueue.then(async () => {
-        if (target !== scheduleTarget() || bot !== activeBot) return;
+        if (!targetStillValid(target) || bot !== activeBot) return;
         const push = {time:Date.now(), status:'正在推送至 QQ'};
         lastPush = push;
         const points = Array.from(text);
@@ -212,6 +244,6 @@ export function createQQSettings(config, engine, start = startOfficialQQ, scan =
       queue = task.catch(() => {});
       return task;
     },
-    async close() { closing = true; endScan(); await queue; await bot?.close(); await pushQueue; }
+    async close() { closing = true; endScan(); await queue; await bot?.close(); await bindingWrites; await pushQueue; }
   };
 }
