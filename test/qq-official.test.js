@@ -14,6 +14,7 @@ import { startServer } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
 import { ImageGeneration, imagePrompt } from '../src/image-generation.js';
 import { VoiceSettings } from '../src/voice.js';
+import { observeScheduleReplies } from '../src/qq-schedule.js';
 import { decode, getDuration, isSilk } from 'silk-wasm';
 
 test('draw commands and direct requests are distinguished from ordinary chat', () => {
@@ -436,7 +437,50 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   assert.match(engine.voice.status('阿澈').lastDelivery.error,/402/);
   await assert.rejects(engine.voice.preview(engine),/HTTP 402/);
   assert.equal(engine.voice.status('阿澈').lastDelivery.status,'试听失败');
+  engine.scheduleCatalog = async () => [
+    {id:'schedule-weather',title:'每日天气',status:'active',prompt:'private prompt'},
+    {id:'schedule-personal',title:'私人任务',status:'active'}
+  ];
+  const pushConfig = {action:'schedulePush', appId:qq.appId, openId:'visitor', taskIds:['schedule-weather']};
+  assert.deepEqual((await official.update({action:'scheduleCatalog'}))[0],
+    {id:'schedule-weather',title:'每日天气',status:'active'});
+  await assert.rejects(official.update({...pushConfig, openId:'outsider'}),/已授权/);
+  await assert.rejects(official.update({...pushConfig, taskIds:['deleted']}),/已删除/);
+  await official.update(pushConfig);
+  assert.deepEqual((await managedQQ(dir)).schedulePush,{openId:'visitor',taskIds:['schedule-weather']});
+  let onEvent;
+  observeScheduleReplies({on(name,callback) {assert.equal(name,'session/event'); onEvent=callback;}},official);
+  const session = {id:'schedule-session'};
+  const singleReminder = '[SCHEDULE REMINDER]\nframing\nschedule_id_json: "schedule-weather"\nreminder_prompt_json: "今日天气"';
+  const batch = '[SCHEDULE REMINDER BATCH]\nframing\nreminders_json: ' +
+    JSON.stringify([{schedule_id:'schedule-weather'},{schedule_id:'schedule-personal'}]);
+  let turnNumber = 0;
+  function completeScheduledTurn({prompt = singleReminder, mixed = false, kind = 'schedule', reason = 'completed'} = {}) {
+    const turn = ++turnNumber;
+    const event = (type,data) => onEvent(session,{type,data});
+    event('turn/start',{turn});
+    event('user/message',{source:{kind},content:[{type:'text',text:prompt}]});
+    event('user/message',{source:{kind:'runtime-context'},content:[]});
+    if (mixed) event('user/message',{source:{kind:'user'},content:[{type:'text',text:'私人聊天'}]});
+    event('assistant/message',{turn,message:{content:[{type:'text',text:'准备调用工具'},{type:'tool-call'}]}});
+    event('assistant/message',{turn,message:{content:[{type:'text',text:'今天晴，18 到 24 度。'}]}});
+    event('turn/end',{turn,reason:{kind:reason}});
+    event('turn/end',{turn,reason:{kind:reason}});
+  }
+  const beforePush = replies.length;
+  completeScheduledTurn({kind:'user'});
+  completeScheduledTurn({mixed:true});
+  completeScheduledTurn({prompt:batch});
+  completeScheduledTurn({reason:'error'});
+  completeScheduledTurn();
+  await until(()=>official.status().lastPush?.status === 'QQ 接口已接受推送');
+  assert.deepEqual(replies.slice(beforePush),[{
+    path:'/v2/users/visitor/messages',body:{content:'今天晴，18 到 24 度。',msg_type:0}
+  }]);
+  await official.update({...pushConfig,taskIds:[]});
+  completeScheduledTurn();
   await official.update({action: 'disconnect'});
+  assert.equal(replies.length,beforePush+1);
   assert.equal(official.status().mode, 'disabled');
   assert.equal((await managedQQ(dir)).enabled, false);
   assert.equal((await loadConfig(configFile)).qq.enabled, false);

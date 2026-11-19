@@ -12,6 +12,8 @@ async function main() {
   const toolsModule = require(path.join(root,'dsh-tools'));
   const ToolsService = toolsModule.ToolsService ?? toolsModule.ToolRuntime;
   const {Loader} = require(path.join(root,'cordis-plugin-loader'));
+  const {SessionStore} = require(path.join(root,'dsh-session'));
+  const {renderReminderFraming} = require(path.join(root,'dsh-schedule','lib','types','domain.js'));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'companion-host-'));
   const configPath = path.join(dir,'config.json');
   const config = JSON.parse(fs.readFileSync(path.join(__dirname,'../config.example.json')));
@@ -32,6 +34,7 @@ async function main() {
     }});
     ctx.provide('connection', {requestRejection: () => undefined});
     await ctx.plugin(ToolsService).await();
+    await ctx.plugin(SessionStore).await();
     const plugin = Loader.prototype.unwrapExports(require('../src/plugin.js'));
     const fiber = ctx.plugin(plugin,{configPath});
     await fiber.await();
@@ -47,11 +50,26 @@ async function main() {
     });
     assert.equal(status.name, config.character.name);
     assert.ok(status.state.bpm > 0);
+    const pushes = [];
+    const target = {taskIds:['schedule-weather']};
+    const {observeScheduleReplies} = require('../src/qq-schedule.js');
+    await ctx.plugin(child => observeScheduleReplies(child, {
+      scheduleTarget:()=>target, pushScheduleReply:(_target,text)=>pushes.push(text)
+    })).await();
+    const session = ctx.sessions.create();
+    session.append('turn/start',{turn:1});
+    session.append('user/message',{id:'weather-reminder',role:'user',source:{kind:'schedule'},content:[
+      {type:'text',text:renderReminderFraming({id:'schedule-weather',prompt:'查询天气',scheduledAt:new Date().toISOString()})}
+    ]},{surfaceOp:'append'});
+    session.append('assistant/message',{turn:1,step:1,message:{id:'weather-reply',role:'assistant',
+      source:{provider:'test',model:'test'},content:[{type:'text',text:'今天晴。'}]},stream:[]},{surfaceOp:'append'});
+    session.append('turn/end',{turn:1,reason:{kind:'completed'}});
+    assert.deepEqual(pushes,['今天晴。']);
     fiber.dispose();
     await fiber.await();
     assert.equal(fs.existsSync(path.join(dir,'engine.lock')),false);
     assert.equal(statusRoute, null);
-    return {ok:true, sdk:root, checks:['recover dead legacy PID','Loader default entry activation','real ToolsService registration','settings route and disposal','dispose releases lock']};
+    return {ok:true, sdk:root, checks:['recover dead legacy PID','Loader default entry activation','real ToolsService registration','settings route and disposal','dispose releases lock','real DSH session events and schedule framing']};
   } finally { ctx.fiber.dispose(); await ctx.fiber.await(); await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}).catch(()=>{}); }
 }
 main().then(result=>{

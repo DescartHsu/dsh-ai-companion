@@ -48,7 +48,7 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-体验本文的 0.1.22 开发版请使用下方压缩包。旧版 npm 安装示例为
+体验本文的 0.1.23 开发版请使用下方压缩包。旧版 npm 安装示例为
 
 ```powershell
 dsh plugin --profile desktop add dsh-ai-companion@0.1.8
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add dsh-ai-companion@0.1.8
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add "./dsh-ai-companion-0.1.22.tgz"
+dsh plugin --profile desktop add "./dsh-ai-companion-0.1.23.tgz"
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
@@ -129,6 +129,14 @@ $status.connection
 5. 私聊文字触发模型并通过原消息 ID 回复。SDK 管理令牌刷新、心跳和断线重连；状态可查看 `connecting`、`connected`、`reconnecting` 或错误信息。首次凭据获取失败或网关终止连接时，检查配置和平台权限后重启。官方通道只需出站网络连接。
 
 实现参考了 dsh-im 对腾讯 SDK 的使用方式。[dsh-im 的 QQ 通道](https://github.com/xmanrui/dsh-im/blob/fc2ceab217309f8973afa03c58cdd8ff3e900130/src/channels/qq/qq-runtime.mjs) · [腾讯 SDK](https://github.com/tencent-connect/qqbot-nodejs)
+
+## 将 DSH 定时任务推送到 QQ
+
+1. 在 DSH 创建或保留原来的定时任务，例如「每天早上查询天气并给出出门建议」。
+2. 打开 **设置 → AI伙伴 → QQ Bot → 定时任务推送**，加载定时任务，选一个已配对并授权的 QQ 收件账号，勾选要同步的任务并保存。
+3. 手机 QQ 打开机器人资料页的「允许主动发送」。可在 DSH 定时任务页面使用「立即运行」试一次，并查看插件里的推送状态。
+
+插件监听 DSH 正常完成的任务，复用桌面最终回复的文字，通过官方单聊主动接口发送。过长的答复会在 QQ 中保留开头和桌面查看提示。推送跟随 DSH 的任务运行，同一轮若合并了多个任务，需全部勾选才会同步。历史运行不会补发。此功能使用官方 QQ Bot，发送仍受 QQ 平台权限和频控限制。[QQ 主动消息规则](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/overview.html)
 
 ## 已有 OneBot 11 服务
 

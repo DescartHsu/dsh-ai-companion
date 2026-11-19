@@ -149,6 +149,10 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
     }
   });
   return {
+    sendProactive(openId, text) {
+      controller.signal.throwIfAborted();
+      return bot.sendText({scope:'c2c', targetId:openId}, text);
+    },
     status: () => ({mode: 'official', connection, lastMessage: lastMessage && {...lastMessage},
       lastError: lastMessage?.error || gatewayError, gatewayError, pairingCode, pairedOpenId}),
     async close() {

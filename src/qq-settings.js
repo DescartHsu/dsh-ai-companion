@@ -22,6 +22,9 @@ export function createQQSettings(config, engine, start = startOfficialQQ, scan =
   let attempt;
   let scanState = null;
   let scannedUser = null;
+  let lastPush = null;
+  let pushQueue = Promise.resolve();
+  let pendingPushes = 0;
   function endScan(state = null) {
     const old = attempt;
     attempt = undefined;
@@ -76,6 +79,7 @@ export function createQQSettings(config, engine, start = startOfficialQQ, scan =
       hasSecret: Boolean(qq.appSecret || process.env[qq.appSecretEnv]),
       allowedUsers: qq.allowedUsers ?? [], ownerOpenId: qq.ownerOpenId ?? '',
       harness: qq.harness ?? null, harnessAvailable: Boolean(engine.harnessRouting),
+      scheduleAvailable: Boolean(engine.scheduleCatalog), schedulePush: qq.schedulePush ?? null, lastPush,
       ...gateway, pairedOpenId: gateway?.pairedOpenId || scannedUser, scan: scanState
     };
   }
@@ -93,6 +97,28 @@ export function createQQSettings(config, engine, start = startOfficialQQ, scan =
     if (input.action === 'catalog') {
       if (!engine.harnessRouting) throw new QQInputError('DSH 会话服务尚未就绪。');
       return engine.harnessRouting.catalog();
+    }
+    if (input.action === 'scheduleCatalog' || input.action === 'schedulePush') {
+      if (!engine.scheduleCatalog) throw new QQInputError('当前 DSH 定时任务服务不可用。');
+      if (input.action === 'scheduleCatalog') {
+        return (await engine.scheduleCatalog()).map(({id,title,status}) => ({id,title,status}));
+      }
+      if (!qq.enabled || input.appId !== qq.appId) throw new QQInputError('机器人已变化，请刷新重试。');
+      const {openId, taskIds} = input;
+      if (!Array.isArray(taskIds) || taskIds.length > 100 || taskIds.some(id => typeof id !== 'string')) {
+        throw new QQInputError('请选择有效的 DSH 定时任务，最多 100 项。');
+      }
+      let schedulePush = null;
+      if (taskIds.length) {
+        if (!qq.allowedUsers?.includes(openId)) throw new QQInputError('请选择已授权的 QQ 收件账号。');
+        const known = new Set((await engine.scheduleCatalog()).map(task => task.id));
+        if (taskIds.some(id => !known.has(id))) throw new QQInputError('有任务已删除，请刷新任务列表。');
+        schedulePush = {openId, taskIds:[...new Set(taskIds)]};
+      }
+      await persist({...qq, schedulePush});
+      qq.schedulePush = schedulePush;
+      lastPush = null;
+      return status();
     }
     if (input.action === 'routing') {
       if (input.appId !== (qq.appId ?? '')) throw new QQInputError('机器人已变化，请刷新重试。');
@@ -117,6 +143,7 @@ export function createQQSettings(config, engine, start = startOfficialQQ, scan =
       const same = appId === qq.appId;
       next = {enabled: true, mode: 'official', appId, appSecretEnv: qq.appSecretEnv || 'QQBOT_APP_SECRET',
         harness: same || !qq.appId ? qq.harness ?? null : null,
+        schedulePush: same ? qq.schedulePush ?? null : null,
         allowedUsers: same ? qq.allowedUsers ?? [] : [], ownerOpenId: same ? qq.ownerOpenId ?? '' : ''};
       if (appSecret.trim()) next.appSecret = appSecret.trim();
       else if (same && qq.appSecret) next.appSecret = qq.appSecret;
@@ -142,17 +169,49 @@ export function createQQSettings(config, engine, start = startOfficialQQ, scan =
       bot = null;
       qq = next;
       config.qq = next;
+      lastPush = null;
       if (next.enabled) bot = start(next, engine);
     }
     return status();
   }
+  function scheduleTarget() {
+    const target = qq.schedulePush;
+    return !closing && bot && target?.taskIds?.length && qq.allowedUsers?.includes(target.openId) ? target : null;
+  }
   return {
     status,
+    scheduleTarget,
+    pushScheduleReply(target, text) {
+      if (!target || target !== scheduleTarget()) return;
+      const activeBot = bot;
+      if (pendingPushes >= 16) {
+        lastPush = {time:Date.now(), status:'推送队列已满，本次结果可在桌面查看。'};
+        return;
+      }
+      pendingPushes++;
+      pushQueue = pushQueue.then(async () => {
+        if (target !== scheduleTarget() || bot !== activeBot) return;
+        const push = {time:Date.now(), status:'正在推送至 QQ'};
+        lastPush = push;
+        const points = Array.from(text);
+        const content = points.length > 1400 ? points.slice(0,1400).join('') + '\n…完整结果请在 DSH 查看。' : text;
+        try {
+          await activeBot.sendProactive(target.openId, content);
+          push.status = 'QQ 接口已接受推送';
+        } catch (error) {
+          const codes = [];
+          if (Number.isInteger(error?.httpStatus)) codes.push('HTTP ' + error.httpStatus);
+          if (Number.isInteger(error?.bizCode)) codes.push('QQ 错误码 ' + error.bizCode);
+          push.status = '主动推送失败' + (codes.length ? '（' + codes.join('，') + '）' : '') +
+            '。请检查手机 QQ 是否允许该机器人主动发送。';
+        }
+      }).finally(() => { pendingPushes--; });
+    },
     update(input) {
       const task = queue.then(() => apply(input));
       queue = task.catch(() => {});
       return task;
     },
-    async close() { closing = true; endScan(); await queue; await bot?.close(); }
+    async close() { closing = true; endScan(); await queue; await bot?.close(); await pushQueue; }
   };
 }

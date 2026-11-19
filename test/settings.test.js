@@ -95,6 +95,7 @@ test('settings navigation mounts a live state page with refresh, error feedback 
   let fail = false;
   let signal;
   const actions = [];
+  let schedulePush = null;
   let previews = 0;
   let characterName = '澜';
   let imageConfig = {enabled:false,endpoint:'https://image.example/v1',model:'my-model',hasKey:false};
@@ -133,7 +134,14 @@ test('settings navigation mounts a live state page with refresh, error feedback 
           workspaces:[{id:'work', title:'项目', path:'/projects/demo'}],
           models:[{provider:'p', model:'m', label:'平台 / 模型'}]
         })};
+        if (input.action === 'scheduleCatalog') return {ok:true,json:async()=>[
+          {id:'schedule-weather',title:'每日天气',status:'active'}
+        ]};
         actions.push(input);
+        if (input.action === 'schedulePush') {
+          schedulePush = input.taskIds.length ? {openId:input.openId,taskIds:input.taskIds} : null;
+          return {ok:true,json:async()=>({schedulePush})};
+        }
         if (input.action === 'routing') return {ok:true, json:async () => ({harness:input})};
         return {ok: true, json: async () => ({})};
       }
@@ -142,7 +150,8 @@ test('settings navigation mounts a live state page with refresh, error feedback 
       calls++;
       return {ok: !fail, json: async () => ({
         name:characterName, version:metadata.version, canEditName:true, images:imageConfig, voice:{...voiceConfig,character:characterName}, state: {mood: 0, energy: 81.3, trust: 0, bpm: 73},
-        qq: {mode: 'official', appId: '123', harnessAvailable:true, hasSecret: true, allowedUsers: [], connection: 'connected',
+        qq: {mode: 'official', appId: '123', harnessAvailable:true, hasSecret: true, allowedUsers: ['visitor'], connection: 'connected',
+          scheduleAvailable:true,schedulePush,
           pairingCode: 'test-code', pairedOpenId: 'visitor'}
       })};
     }
@@ -270,6 +279,19 @@ test('settings navigation mounts a live state page with refresh, error feedback 
       {action: 'connect', appId: '123', appSecret: ''},
       {action: 'authorize', openId: 'visitor', shareOwner: true}
     ]);
+    await act(async () => button('加载定时任务').click());
+    const pushForm = dom.window.document.querySelector('form[aria-label="定时任务推送"]');
+    await act(async () => {
+      const recipient = pushForm.querySelector('select');
+      recipient.value = 'visitor';
+      recipient.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+    });
+    await act(async () => pushForm.querySelector('input[type=checkbox]').click());
+    await act(async () => button('保存推送设置').click());
+    assert.deepEqual(actions.at(-1),
+      {action:'schedulePush',appId:'123',openId:'visitor',taskIds:['schedule-weather']});
+    await act(async () => button('关闭推送').click());
+    assert.equal(schedulePush,null);
     await act(async () => button('角色状态').click());
     assert.equal(dom.window.document.querySelector('form'), null);
     fail = true;
