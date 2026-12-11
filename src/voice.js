@@ -188,7 +188,8 @@ export class VoiceSettings {
   constructor(path, config) { this.path = path; this.config = config; this.writes = Promise.resolve(); }
   status(character) {
     const {mode, endpoint, model, apiKey, asrEndpoint, asrModel, asrKey, emotion, profiles} = this.config;
-    const {male, female} = profiles.find(p => p.character === character) ?? defaultVoices;
+    // A newly renamed character initially keeps this bot's last saved voices.
+    const {male, female} = profiles.find(p => p.character === character) ?? profiles.at(-1) ?? defaultVoices;
     return {character, provider:this.config.provider ?? 'openai', mode, endpoint, model, emotion, male, female, hasKey:Boolean(apiKey),
       asrEndpoint, asrModel, hasAsrKey:Boolean(asrKey), lastDelivery:this.lastDelivery ?? null};
   }

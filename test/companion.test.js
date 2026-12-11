@@ -64,6 +64,31 @@ test('renaming the character survives restart and updates its introduction witho
   try { assert.equal(restored.characterName,'小葵'); await restored.chat('owner','你好'); }
   finally { await restored.stop(); }
 });
+test('account characters inherit once, tick independently and reject invalid or failed state edits', async t => {
+  const {engine} = await fixture(t);
+  await engine.setCharacterName('桌面');
+  await engine.setSimulatedState({mood:0.5,energy:60,trust:20,bpm:100});
+  await engine.ensureCharacter('secondary');
+  const initial = engine.snapshot();
+  assert.deepEqual(engine.snapshot('secondary'),initial);
+  assert.equal(engine.nameFor('secondary'),'桌面');
+  await engine.setSimulatedState({mood:-0.7,energy:10,trust:3,bpm:140},'secondary');
+  await engine.chat('owner','喜欢',undefined,'','secondary');
+  assert.deepEqual(engine.snapshot(),initial);
+  assert.equal(engine.snapshot('secondary').trust,3.1);
+  await engine.ensureCharacter('secondary');
+  await engine.tick(Date.now()+60000);
+  assert.ok(engine.snapshot().energy > 60);
+  assert.ok(engine.snapshot('secondary').energy < 11);
+  assert.ok(engine.snapshot('secondary').bpm >= 137);
+  const before = engine.snapshot('secondary');
+  for (const bad of [{mood:2},{bpm:44.5},{lastTick:1},{energy:null},{trust:-1},{},null]) {
+    await assert.rejects(engine.setSimulatedState(bad,'secondary'));
+  }
+  t.mock.method(engine,'save',async()=>{throw new Error('disk full');});
+  await assert.rejects(engine.setSimulatedState({trust:5},'secondary'),/disk full/);
+  assert.deepEqual(engine.snapshot('secondary'),before);
+});
 test('paginated memories remain isolated and failed writes roll back', async t => {
   const {engine} = await fixture(t);
   await engine.remember('qq:42', 'private');
@@ -322,6 +347,7 @@ test('voice secrets stay scoped to each endpoint and character voices survive re
   assert.ok(!JSON.stringify(status).includes('secret'));
   assert.equal(status.hasKey,true); assert.equal(status.hasAsrKey,true);
   assert.equal(status.female,'voice-one'); assert.equal(voice.status('小树').female,'leaf');
+  assert.equal(voice.status('新角色名字').female,'leaf');
   await assert.rejects(voice.update(base,'小树'),/已切换/);
   await assert.rejects(voice.update({...base,asrEndpoint:'http://outside.example/v1'},'澜'),/HTTPS/);
   const changed = await voice.update({...status,endpoint:'https://new.example/v1'},'澜');

@@ -19,9 +19,21 @@ export async function loadScheduleRoutes(dataDir) {
 
 export class QQInputError extends Error {}
 
+export async function loadPushHistory(dataDir) {
+  try {
+    const entries = JSON.parse(await readFile(join(dataDir,'qq-push-history.private.json'),'utf8'));
+    return Array.isArray(entries) ? entries.filter(entry => typeof entry?.appId === 'string' &&
+      Number.isFinite(entry.time) && typeof entry.status === 'string' && Array.isArray(entry.taskIds) &&
+      entry.taskIds.every(id => typeof id === 'string')).slice(0,40) : [];
+  } catch (error) {
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return [];
+    throw error;
+  }
+}
+
 export function createQQSettings(config, engine,
   start = (settings, worker, bind) => startOfficialQQ(settings,worker,undefined,bind),
-  scan = startQrConnect, routes = {}) {
+  scan = startQrConnect, routes = {}, history = [], accounts) {
   let qq = config.qq ?? {};
   let queue = Promise.resolve();
   let closing = false;
@@ -30,7 +42,8 @@ export function createQQSettings(config, engine,
   let attempt;
   let scanState = null;
   let scannedUser = null;
-  let lastPush = null;
+  let historyWrites = Promise.resolve();
+  let historyError = false;
   let pushQueue = Promise.resolve();
   let pendingPushes = 0;
   function endScan(state = null) {
@@ -38,6 +51,20 @@ export function createQQSettings(config, engine,
     attempt = undefined;
     scanState = state;
     if (old) { clearTimeout(old.timer); old.controller.abort(); }
+  }
+  async function finishScan(current, credential) {
+    if (attempt !== current || closing) throw new QQInputError('扫码已失效，请重新接入。');
+    scanState = {phase:'connecting'};
+    try {
+      await apply({action:'connect',appId:String(credential.appId),appSecret:credential.appSecret},current);
+      if (typeof credential.userOpenid === 'string' && /^[\w-]{1,128}$/.test(credential.userOpenid)) {
+        scannedUser = credential.userOpenid;
+      }
+      endScan();
+    } catch (error) {
+      endScan({phase:'failed',error:error instanceof QQInputError ? error.message : '扫码接入失败，请重新接入。'});
+      throw error;
+    }
   }
   function beginScan() {
     endScan({phase: 'loading'});
@@ -62,16 +89,17 @@ export function createQQSettings(config, engine,
         },
         onSuccess(credentials) {
           if (attempt !== current) return;
+          current.frame = undefined;
           scanState = {phase: 'connecting'};
           const task = queue.then(async () => {
             if (attempt !== current || closing) return;
-            const [credential] = credentials;
-            if (!credential?.appSecret) throw new Error('Missing credentials');
-            await apply({action: 'connect', appId: String(credential.appId), appSecret: credential.appSecret}, current);
-            if (typeof credential.userOpenid === 'string' && /^[\w-]{1,128}$/.test(credential.userOpenid)) {
-              scannedUser = credential.userOpenid;
-            }
-            endScan();
+            const choices = credentials.filter(c=>c?.appSecret && /^\d{1,32}$/.test(String(c.appId)));
+            if (!choices.length) throw new Error('Missing credentials');
+            if (choices.length === 1) return finishScan(current,choices[0]);
+            const same = choices.find(c=>String(c.appId) === qq.appId);
+            if (same) return finishScan(current,same);
+            current.choices = choices;
+            scanState = {phase:'select',appIds:choices.map(c=>String(c.appId))};
           });
           queue = task.catch(failed);
         },
@@ -83,11 +111,14 @@ export function createQQSettings(config, engine,
     if (qq.enabled && qq.mode !== 'official') return {mode: 'onebot'};
     const gateway = bot?.status();
     return {
-      mode: qq.enabled ? 'official' : 'disabled', appId: qq.appId ?? '',
+      mode: qq.enabled ? 'official' : 'disabled', appId: qq.appId ?? '', label: qq.label || '',
       hasSecret: Boolean(qq.appSecret || process.env[qq.appSecretEnv]),
       allowedUsers: qq.allowedUsers ?? [], ownerOpenId: qq.ownerOpenId ?? '',
+      desktopRecipient: qq.desktopRecipient || '',
       harness: qq.harness ?? null, harnessAvailable: Boolean(engine.harnessRouting),
-      scheduleAvailable: Boolean(engine.scheduleCatalog), schedulePush: qq.schedulePush ?? null, lastPush,
+      scheduleAvailable: Boolean(engine.scheduleCatalog), schedulePush: qq.schedulePush ?? null,
+      lastPush: history.find(entry => entry.appId === qq.appId) ?? null,
+      pushHistory: history.filter(entry => entry.appId === qq.appId), historyError,
       ...gateway, pairedOpenId: gateway?.pairedOpenId || scannedUser, scan: scanState
     };
   }
@@ -100,7 +131,7 @@ export function createQQSettings(config, engine,
     } finally { await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
   }
   function bindSchedule(appId, openId, taskIds) {
-    const work = bindingWrites.then(async () => {
+    const save = async () => {
       if (closing || !qq.enabled || qq.appId !== appId || !qq.allowedUsers?.includes(openId)) {
         throw new QQInputError('QQ 账号已变化，无法绑定定时任务。');
       }
@@ -112,16 +143,70 @@ export function createQQSettings(config, engine,
       const next = {...routes,[appId]:owned};
       await persist(next,'qq-schedules.private.json');
       routes = next;
-    });
+      noteScheduleStatus(taskIds, '已绑定收件人，任务完成后将推送至 QQ。', appId);
+    };
+    const work = bindingWrites.then(() => accounts ? accounts.claimTasks(taskIds, save) : save());
     bindingWrites = work.catch(() => {});
     return work;
+  }
+  function noteScheduleStatus(taskIds, status, appId = qq.appId, kind = 'schedule') {
+    if (!appId || qq.mode !== 'official') return;
+    history = [{time:Date.now(), appId, taskIds:[...new Set(taskIds)], status, kind}, ...history].slice(0,40);
+    const snapshot = history;
+    historyWrites = historyWrites.then(async () => {
+      try { await persist(snapshot, 'qq-push-history.private.json'); historyError = false; }
+      catch { historyError = true; }
+    });
+  }
+  async function inspectSchedules() {
+    const observed = history.filter(entry => entry.appId === qq.appId);
+    const known = new Set([...Object.keys(routes[qq.appId] ?? {}),...(qq.schedulePush?.taskIds ?? []),
+      ...observed.flatMap(entry => entry.taskIds)]);
+    let tasks = [];
+    let catalogError = false;
+    try { if (engine.scheduleCatalog) tasks = await engine.scheduleCatalog(); }
+    catch { catalogError = true; }
+    const byId = new Map(tasks.map(task => [task.id,task]));
+    for (const id of known) if (!byId.has(id)) byId.set(id,{id});
+    return {catalogError,tasks:[...byId.values()].map(task => ({
+      id:task.id, title:task.title || task.id, next:task.status === 'active' ? task.scheduledAt : undefined,
+      deliveredAt:task.lastDelivery?.deliveredAt, openId:boundRecipient(task.id) ?? null
+    }))};
   }
   async function apply(input, fromScan) {
     if (closing) throw new QQInputError('插件正在关闭');
     if (status().mode === 'onebot') throw new QQInputError('当前使用 OneBot，请先在配置中停用 OneBot。');
+    if (input.action === 'rename') {
+      if (typeof input.label !== 'string' || input.label.trim().length > 48 || /[\p{Cc}]/u.test(input.label)) {
+        throw new QQInputError('机器人备注最多 48 个字符。');
+      }
+      const label = input.label.trim();
+      await persist({...qq,label});
+      qq.label = label;
+      return status();
+    }
     if (input.action === 'catalog') {
       if (!engine.harnessRouting) throw new QQInputError('DSH 会话服务尚未就绪。');
       return engine.harnessRouting.catalog();
+    }
+    if (input.action === 'desktopRecipient') {
+      if (!qq.enabled || input.appId !== qq.appId) throw new QQInputError('机器人已变化，请刷新重试。');
+      if (input.openId !== '' && !qq.allowedUsers?.includes(input.openId)) throw new QQInputError('请选择已授权的 QQ 收件账号。');
+      await persist({...qq,desktopRecipient:input.openId});
+      qq.desktopRecipient = input.openId;
+      return status();
+    }
+    if (input.action === 'inspectSchedules' || input.action === 'repairSchedule') {
+      if (!qq.appId || input.appId !== qq.appId) throw new QQInputError('机器人已变化，请刷新重试。');
+      const inspection = await inspectSchedules();
+      if (input.action === 'inspectSchedules') return inspection;
+      if (!inspection.tasks.some(task => task.id === input.id) || !/^schedule-[\w-]+$/.test(input.id)) {
+        throw new QQInputError('找不到该任务，请重新检查已有任务。');
+      }
+      const previous = boundRecipient(input.id);
+      if (previous && previous !== input.openId) throw new QQInputError('该任务已绑定其他收件人。');
+      await bindSchedule(qq.appId, input.openId, [input.id]);
+      return status();
     }
     if (input.action === 'scheduleCatalog' || input.action === 'schedulePush') {
       if (!engine.scheduleCatalog) throw new QQInputError('当前 DSH 定时任务服务不可用。');
@@ -140,9 +225,12 @@ export function createQQSettings(config, engine,
         if (taskIds.some(id => !known.has(id))) throw new QQInputError('有任务已删除，请刷新任务列表。');
         schedulePush = {openId, taskIds:[...new Set(taskIds)]};
       }
-      await persist({...qq, schedulePush});
-      qq.schedulePush = schedulePush;
-      lastPush = null;
+      const save = async () => {
+        await persist({...qq, schedulePush});
+        qq.schedulePush = schedulePush;
+      };
+      if (accounts) await accounts.claimTasks(taskIds,save);
+      else await save();
       return status();
     }
     if (input.action === 'routing') {
@@ -158,6 +246,12 @@ export function createQQSettings(config, engine,
       return status();
     }
     if (input.action === 'scan') { beginScan(); return status(); }
+    if (input.action === 'selectScanned') {
+      const choice = attempt?.choices?.find(c=>String(c.appId) === input.appId);
+      if (!choice) throw new QQInputError('扫码选择已失效，请重新扫码。');
+      await finishScan(attempt,choice);
+      return status();
+    }
     if (input.action === 'cancelScan') { endScan(); return status(); }
     let next;
     if (input.action === 'connect') {
@@ -166,9 +260,11 @@ export function createQQSettings(config, engine,
       if (typeof appSecret !== 'string' || appSecret.length > 1024) throw new QQInputError('AppSecret 格式无效。');
       if (String(config.ownerId).startsWith('qqbot:')) throw new QQInputError('请先调整配置中的 ownerId。');
       const same = appId === qq.appId;
-      next = {enabled: true, mode: 'official', appId, appSecretEnv: qq.appSecretEnv || 'QQBOT_APP_SECRET',
+      next = {enabled: true, mode: 'official', appId, label:qq.label || '',
+        appSecretEnv: qq.appSecretEnv || (accounts?.secondary ? 'QQBOT_APP_SECRET_' + appId : 'QQBOT_APP_SECRET'),
         harness: same || !qq.appId ? qq.harness ?? null : null,
         schedulePush: same ? qq.schedulePush ?? null : null,
+        desktopRecipient: same ? qq.desktopRecipient || '' : '',
         allowedUsers: same ? qq.allowedUsers ?? [] : [], ownerOpenId: same ? qq.ownerOpenId ?? '' : ''};
       if (appSecret.trim()) next.appSecret = appSecret.trim();
       else if (same && qq.appSecret) next.appSecret = qq.appSecret;
@@ -182,68 +278,140 @@ export function createQQSettings(config, engine,
     } else if (input.action === 'disconnect') {
       next = {...qq, mode: 'official', enabled: false};
     } else { throw new QQInputError('不支持的操作。'); }
-    await persist(next);
-    if (input.action === 'authorize') {
-      Object.assign(qq, next);
-      scannedUser = null;
-    }
-    else {
-      if (!fromScan) endScan();
-      scannedUser = null;
-      await bot?.close();
-      bot = null;
-      qq = next;
-      config.qq = next;
-      lastPush = null;
-      if (next.enabled) bot = start(next, engine, bindSchedule);
-    }
-    return status();
+    const release = input.action === 'connect' && accounts ? accounts.reserveApp(next.appId, qq.appId) : null;
+    try {
+      await persist(next);
+      if (input.action === 'authorize') {
+        Object.assign(qq, next);
+        scannedUser = null;
+      } else {
+        if (!fromScan) endScan();
+        scannedUser = null;
+        await bot?.close();
+        bot = null;
+        qq = next;
+        config.qq = next;
+        if (next.enabled) bot = start(next, engine, bindSchedule);
+      }
+      return status();
+    } finally { release?.(); }
+  }
+  function boundRecipient(id) {
+    return routes[qq.appId]?.[id] ?? (qq.schedulePush?.taskIds.includes(id) ? qq.schedulePush.openId : null);
   }
   function scheduleTarget(taskIds) {
     if (closing || !bot || !taskIds.length) return null;
-    const targets = taskIds.map(id => routes[qq.appId]?.[id] ??
-      (qq.schedulePush?.taskIds.includes(id) ? qq.schedulePush.openId : null));
+    const targets = taskIds.map(boundRecipient);
     const openId = targets[0];
     if (!openId || !qq.allowedUsers?.includes(openId) || targets.some(id => id !== openId)) return null;
     return {appId:qq.appId, openId, taskIds};
   }
   function targetStillValid(target) {
+    if (accounts?.foreignTask(target.taskIds)) return false;
+    if (target.desktop) return qq.appId === target.appId && qq.desktopRecipient === target.openId &&
+      qq.allowedUsers?.includes(target.openId) && target.taskIds.every(id => !boundRecipient(id) || boundRecipient(id) === target.openId);
     return qq.appId === target.appId && scheduleTarget(target.taskIds)?.openId === target.openId;
+  }
+  async function recoverTarget(taskIds, activeBot, defaultRecipient) {
+    await bindingWrites;
+    if (closing || bot !== activeBot) return null;
+    const existing = scheduleTarget(taskIds);
+    if (existing) return existing;
+    const {harness, appId, allowedUsers} = qq;
+    const routing = engine.harnessRouting;
+    const missing = taskIds.filter(id => !routes[appId]?.[id] && !qq.schedulePush?.taskIds.includes(id));
+    if (!missing.length) return null;
+    let catalog = [];
+    try { if (engine.scheduleCatalog) catalog = await engine.scheduleCatalog(); }
+    catch { /* Confirm ownership using the original QQ turn when the catalog is unavailable. */ }
+    const tasks = missing.map(id => catalog.find(task => task.id === id) ?? {id});
+    const desktopTasks = defaultRecipient && tasks.every(task => Array.isArray(task.involvedSessionIds) &&
+      task.involvedSessionIds.length > 0 && task.involvedSessionIds.every(id =>
+        typeof id === 'string' && id && !id.startsWith('qq-companion-')));
+    if (!desktopTasks && harness && routing?.recoverScheduleRoutes) {
+      const recovered = await routing.recoverScheduleRoutes(harness, appId, allowedUsers, tasks);
+      if (closing || bot !== activeBot || qq.harness !== harness) return null;
+      if (recovered.size) {
+        const sender = recovered.get(missing[0]);
+        if (!sender || missing.some(id => recovered.get(id) !== sender)) return null;
+        await bindSchedule(appId, sender, missing);
+        return scheduleTarget(taskIds);
+      }
+    }
+    // Use the desktop default only for catalogued tasks with no QQ origin.
+    // A missing private binding must never redirect another QQ user's result.
+    if (desktopTasks && missing.every(id => !Object.values(routes).some(appRoutes => appRoutes[id]))) {
+      return {appId,openId:defaultRecipient,taskIds,desktop:true};
+    }
+    return null;
+  }
+  function enqueueReply(taskIds, text, desktopSession, desktopPrompt) {
+    const ordinary = taskIds.length === 0;
+    const defaultRecipient = desktopSession && qq.allowedUsers?.includes(qq.desktopRecipient) ? qq.desktopRecipient : '';
+    if (closing || (ordinary && (!bot || !defaultRecipient))) return;
+    const appId = qq.appId;
+    const record = status => noteScheduleStatus(taskIds,status,appId,ordinary ? 'desktop' : 'schedule');
+    if (!bot) { record('任务已完成，QQ 机器人未启用。'); return; }
+    const activeBot = bot;
+    if (pendingPushes >= 16) {
+      record('推送队列已满，本次结果可在桌面查看。');
+      return;
+    }
+    pendingPushes++;
+    pushQueue = pushQueue.then(async () => {
+      if (closing || bot !== activeBot) return;
+      const target = ordinary ? {appId, openId:defaultRecipient, taskIds, desktop:true}
+        : await recoverTarget(taskIds, activeBot, defaultRecipient);
+      if (closing || bot !== activeBot) return;
+      if (!target || !targetStillValid(target)) {
+        record(ordinary ? '桌面推送设置已更改，已跳过本次发送。' : '未找到唯一的已授权收件人。可在「检查已有任务」中核对绑定。');
+        return;
+      }
+      if (desktopPrompt && (target.openId !== defaultRecipient || target.openId !== qq.desktopRecipient)) {
+        record('本轮含桌面输入，收件人与桌面接管设置不一致。');
+        return;
+      }
+      record('正在推送至 QQ');
+      const points = Array.from(text);
+      const content = points.length > 1400 ? points.slice(0,1400).join('') + '\n…完整结果请在 DSH 查看。' : text;
+      try {
+        await activeBot.sendProactive(target.openId, content);
+        record('QQ 接口已接受推送');
+      } catch (error) {
+        const codes = [];
+        if (Number.isInteger(error?.httpStatus)) codes.push('HTTP ' + error.httpStatus);
+        if (Number.isInteger(error?.bizCode)) codes.push('QQ 错误码 ' + error.bizCode);
+        record('主动推送失败' + (codes.length ? '（' + codes.join('，') + '）' : '') +
+          '。请检查手机 QQ 是否允许该机器人主动发送。');
+      }
+    }).catch(() => {
+      if (!closing && bot === activeBot) record('读取 QQ 推送配置失败，请在 DSH 检查会话记录。');
+    }).finally(() => { pendingPushes--; });
   }
   return {
     status,
+    ownsTask: id => Boolean(boundRecipient(id)),
     scheduleTarget,
-    pushScheduleReply(target, text) {
-      if (!targetStillValid(target)) return;
-      const activeBot = bot;
-      if (pendingPushes >= 16) {
-        lastPush = {time:Date.now(), status:'推送队列已满，本次结果可在桌面查看。'};
-        return;
+    noteScheduleStatus,
+    noteDesktopStatus(status) {
+      if (bot && qq.desktopRecipient && qq.allowedUsers?.includes(qq.desktopRecipient)) {
+        noteScheduleStatus([], status, qq.appId, 'desktop');
       }
-      pendingPushes++;
-      pushQueue = pushQueue.then(async () => {
-        if (!targetStillValid(target) || bot !== activeBot) return;
-        const push = {time:Date.now(), status:'正在推送至 QQ'};
-        lastPush = push;
-        const points = Array.from(text);
-        const content = points.length > 1400 ? points.slice(0,1400).join('') + '\n…完整结果请在 DSH 查看。' : text;
-        try {
-          await activeBot.sendProactive(target.openId, content);
-          push.status = 'QQ 接口已接受推送';
-        } catch (error) {
-          const codes = [];
-          if (Number.isInteger(error?.httpStatus)) codes.push('HTTP ' + error.httpStatus);
-          if (Number.isInteger(error?.bizCode)) codes.push('QQ 错误码 ' + error.bizCode);
-          push.status = '主动推送失败' + (codes.length ? '（' + codes.join('，') + '）' : '') +
-            '。请检查手机 QQ 是否允许该机器人主动发送。';
-        }
-      }).finally(() => { pendingPushes--; });
+    },
+    noteIncompleteSchedule(taskIds) {
+      noteScheduleStatus(taskIds, '定时任务已触发，但 DSH 没有返回可发送的最终文字。请查看任务会话。');
+    },
+    deliverDesktopReply(text) {
+      enqueueReply([],text,true,true);
+    },
+    deliverScheduleReply(taskIds, text, {desktopSession=false, desktopPrompt=false} = {}) {
+      if (taskIds.length) enqueueReply(taskIds,text,desktopSession,desktopPrompt);
     },
     update(input) {
       const task = queue.then(() => apply(input));
       queue = task.catch(() => {});
       return task;
     },
-    async close() { closing = true; endScan(); await queue; await bot?.close(); await bindingWrites; await pushQueue; }
+    async close() { closing = true; endScan(); await queue; await bot?.close(); await bindingWrites; await pushQueue; await historyWrites; }
   };
 }

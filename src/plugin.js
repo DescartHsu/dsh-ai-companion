@@ -13,11 +13,11 @@ export async function apply(ctx, config = {}) {
   {
     try {
       if (ctx.inject) registerSettings(ctx, runtime.engine, runtime.qq);
+      if (ctx.on) observeScheduleReplies(ctx, runtime.qq);
       ctx.inject?.(['schedule'], child => {
         if (typeof child.schedule.catalog !== 'function') return;
         const catalog = () => child.schedule.catalog();
         runtime.engine.scheduleCatalog = catalog;
-        observeScheduleReplies(child, runtime.qq);
         return () => { if (runtime.engine.scheduleCatalog === catalog) delete runtime.engine.scheduleCatalog; };
       });
       ctx.inject?.(['agents','workspaceRegistry','llm','sessionPersistence','systemPrompt','tools','agentDefaultModel'], child => {

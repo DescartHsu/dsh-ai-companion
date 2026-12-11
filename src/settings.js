@@ -1,7 +1,7 @@
 import { QQInputError } from './qq-settings.js';
 import { readFile } from 'node:fs/promises';
 import metadata from '../package.json' with {type: 'json'};
-import { InvalidCharacterName } from './engine.js';
+import { InvalidCharacterName, InvalidSimulatedState } from './engine.js';
 import { ImageError } from './image-generation.js';
 import { VoiceError } from './voice.js';
 
@@ -49,16 +49,18 @@ export function registerSettings(ctx, engine, qq) {
           if (!input || typeof input !== 'object') throw new Error();
         } catch { return reply(res, 400, {error: '请求格式无效。'}); }
         try { return reply(res, 200, await update(input)); }
-        catch (error) { return reply(res, 400, {error: error instanceof QQInputError || error instanceof InvalidCharacterName || error instanceof ImageError || error instanceof VoiceError ? error.message : '无法保存设置，请稍后重试。'}); }
+        catch (error) { return reply(res, 400, {error: error instanceof QQInputError || error instanceof InvalidCharacterName || error instanceof InvalidSimulatedState || error instanceof ImageError || error instanceof VoiceError ? error.message : '无法保存设置，请稍后重试。'}); }
       }
       }), 'ai-companion: ' + path);
     }
     if (qq) registerAction('/api/ai-companion/qq', input => qq.update(input));
-    if (engine.images) registerAction('/api/ai-companion/images', input => engine.images.update(input));
-    if (engine.voice) registerAction('/api/ai-companion/voice', input => engine.voice.update(input, engine.characterName));
-    if (engine.voice) registerAction('/api/ai-companion/voice/test', () => engine.voice.preview(engine));
-    registerAction('/api/ai-companion/gender', async input => ({gender: await engine.setGender(input.gender)}));
-    registerAction('/api/ai-companion/name', async input => ({name: await engine.setCharacterName(input.name)}));
+    const worker = input => qq?.media ? qq.media(input.accountId) : engine;
+    if (engine.images) registerAction('/api/ai-companion/images', input => worker(input).images.update(input));
+    if (engine.voice) registerAction('/api/ai-companion/voice', input => worker(input).voice.update(input, worker(input).characterName));
+    if (engine.voice) registerAction('/api/ai-companion/voice/test', input => worker(input).voice.preview(worker(input)));
+    registerAction('/api/ai-companion/gender', async input => ({gender: await engine.setGender(input.gender,input.accountId)}));
+    registerAction('/api/ai-companion/name', async input => ({name: await engine.setCharacterName(input.name,input.accountId)}));
+    registerAction('/api/ai-companion/state', async input => ({state: await engine.setSimulatedState(input.changes,input.accountId)}));
     child.effect(() => child.webServer.register({
       kind: 'exact',
       path: STATUS_PATH,

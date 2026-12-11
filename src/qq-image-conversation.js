@@ -1,4 +1,5 @@
 import { generateQQImage, imagePrompt } from './image-generation.js';
+import { qqChatInstruction } from './qq-schedule.js';
 
 const whereabouts = /^(?:(?:我|这|那|刚才|刚刚|上次|上一张|你说|说好|你画)(?:的)?)*(?:图|图片|照片|自拍|画)(?:呢|在哪里|在哪儿?|怎么还没发|没收到|没看到)$/u;
 const notReceived = /^(?:我)?(?:还)?(?:没收到|没看到)(?:图|图片|照片)$/u;
@@ -6,7 +7,7 @@ const resend = /^(?:把)?(?:刚才的|那张|上一张|这张)?(?:图|图片|照
 const another = /^(?:再来|再画|重新画|再生成)一?张(?:吧|看看)?$/u;
 const revision = /^(?:把(?:这张|上张|刚才的)(?:图|照片)?|这张图|上一张图)?(?:背景|颜色|风格|衣服|光线)?(?:换成|改成|换为|改为)(.+)$/su;
 const clarify = '你想看哪张图？告诉我画面内容，或说「自拍」，我就给你画。';
-const routingNote = '这是 QQ 私聊。结合此前对话理解本条请求。用户要看图、同意你此前的绘图提议、或要求修改图时，' +
+const routingNote = qqChatInstruction + '用户要看图、同意你此前的绘图提议、或要求修改图时，' +
   '仅输出 JSON {"qq_image":"完整画面描述"}，由插件实际生成和发送。要补发上一张时仅输出 {"qq_resend":true}。角色自拍的描述以“自拍，”开头。' +
   '描述只包含画面需要的主体、场景、风格等，不包含聊天记录或账号信息。普通聊天和讨论画图技巧时正常文字回复。';
 

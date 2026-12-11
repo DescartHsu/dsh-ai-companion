@@ -116,7 +116,7 @@ window.__ModuleLoader__.load({
         if (!qq.harnessAvailable) return;
         const controller = new AbortController();
         setCatalog(null);
-        qqAction({action: 'catalog'}, controller.signal).then(value => {
+        qqAction({action:'catalog',accountId:qq.accountId}, controller.signal).then(value => {
           if (!controller.signal.aborted) setCatalog(value);
         }).catch(() => { if (!controller.signal.aborted) setNotice('无法读取 DSH 列表，请刷新重试。'); });
         return () => controller.abort();
@@ -126,7 +126,7 @@ window.__ModuleLoader__.load({
         setBusy(true);
         try {
           const [provider, id] = model ? JSON.parse(model) : [];
-          const value = await qqAction({action: 'routing', appId: qq.appId, mode, workspaceId: workspace,
+          const value = await qqAction({action: 'routing', accountId:qq.accountId, appId: qq.appId, mode, workspaceId: workspace,
             path: workspace === '@directory' ? path : '', model: model ? {provider, model: id} : null, preset});
           setWorkspace(value.harness?.workspaceId || '');
           setModel(encode(value.harness?.model));
@@ -177,6 +177,61 @@ window.__ModuleLoader__.load({
           h('button', {type: 'submit', className: 'ac-primary', disabled: busy || picking || (mode === 'dsh' && (!catalog || !qq.harnessAvailable))}, '保存会话设置')),
         notice && h('p', {role: 'status'}, notice));
     }
+    function ScheduleStatus({qq, refresh}) {
+      const [tasks,setTasks] = React.useState(null);
+      const [id,setId] = React.useState('');
+      const [recipient,setRecipient] = React.useState('');
+      const [message,setMessage] = React.useState('');
+      const [busy,setBusy] = React.useState(false);
+      const selected = tasks?.find(task => task.id === id);
+      const history = (qq.pushHistory ?? (qq.lastPush ? [qq.lastPush] : [])).filter(entry => entry.kind !== 'desktop');
+      const taskRecord = history.find(entry => entry.taskIds?.includes(id));
+      async function request(action) {
+        setBusy(true);
+        setMessage('');
+        try {
+          const res = await fetch('/api/ai-companion/qq',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({action,accountId:qq.accountId,appId:qq.appId,id,openId:recipient})});
+          const result = await res.json();
+          if (!res.ok) throw new Error(result.error || '无法读取任务状态。');
+          if (action === 'inspectSchedules') {
+            setTasks(result.tasks);
+            setId(result.tasks.some(task => task.id === id) ? id : result.tasks[0]?.id || '');
+            if (result.catalogError) setMessage('DSH 任务目录暂时读取失败，当前仅显示插件已知的任务。');
+          } else {
+            setTasks(tasks.map(task => task.id === id ? {...task,openId:recipient} : task));
+            setMessage('已保存。可在 DSH 对这项任务点「立即运行」验证。');
+            refresh();
+          }
+        } catch (error) { setMessage(error.message || '无法连接设置服务。'); }
+        finally { setBusy(false); }
+      }
+      return h('section',{className:'ac-card','aria-label':'QQ 主动推送'},
+        h('h3',null,'定时任务推送状态'),
+        qq.mode === 'disabled' && h('p',null,'QQ 机器人未启用。'),
+        !qq.scheduleAvailable && h('p',null,'DSH 任务列表暂不可用，仍会记录收到的定时任务事件。'),
+        !qq.harness && h('p',null,'选择「DSH 工作区与模型」后即可在 QQ 私聊创建定时任务。'),
+        h('p',{role:'status'}, history.length ? '最近记录 · ' + history[0].status : '尚无推送记录。可检查已有任务的 DSH 触发时间和 QQ 收件人。'),
+        history.length > 0 && h('details',null,h('summary',null,'查看推送记录'),
+          h('ul',null,...history.map((entry,index) => h('li',{key:index},
+            new Date(entry.time).toLocaleString() + ' · ' + (entry.taskIds?.join('、') || '定时任务') + ' · ' + entry.status)))),
+        qq.historyError && h('p',{role:'alert'},'记录暂时只能在本次运行中查看，请检查插件数据目录的写入权限。'),
+        qq.appId && h('button',{type:'button',disabled:busy,onClick:()=>request('inspectSchedules')},'检查已有任务'),
+        tasks?.length === 0 && h('p',null,'目前没有可查看的任务。'),
+        tasks?.length > 0 && h(React.Fragment,null,
+          h('label',{className:'ac-field'},'任务',h('select',{value:id,onChange:e=>{setId(e.target.value);setMessage('');}},
+            ...tasks.map(task=>h('option',{key:task.id,value:task.id},task.title)))),
+          selected && h('p',null,(selected.deliveredAt ? 'DSH 最近触发 · ' + new Date(selected.deliveredAt).toLocaleString() : '没有可查的 DSH 触发时间') +
+            (selected.next ? ' · 下次计划 ' + new Date(selected.next).toLocaleString() : '')),
+          selected && h('p',null,selected.openId ? '已绑定 QQ 收件人 · ' + selected.openId +
+            (qq.allowedUsers?.includes(selected.openId) ? '' : '（此账号尚未授权）') : '此任务尚未绑定 QQ 收件人。'),
+          selected && h('p',null,taskRecord ? '该任务最近记录 · ' + new Date(taskRecord.time).toLocaleString() + ' · ' + taskRecord.status : '该任务尚无 QQ 推送记录。'),
+          selected && !selected.openId && qq.mode === 'official' && h(React.Fragment,null,
+            h('label',{className:'ac-field'},'QQ 收件人',h('select',{value:recipient,onChange:e=>setRecipient(e.target.value)},
+              h('option',{value:''},'选择已授权账号'),...(qq.allowedUsers ?? []).map(user=>h('option',{value:user,key:user},user)))),
+            h('button',{type:'button',disabled:busy || !recipient,onClick:()=>request('repairSchedule')},'绑定此任务'))),
+        message && h('p',{role:'status'},message));
+    }
     function QQPanel({qq, refresh, pickDirectory}) {
       const [appId, setAppId] = React.useState(null);
       const [secret, setSecret] = React.useState('');
@@ -184,20 +239,26 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = React.useState('');
       const [shareOwner, setShareOwner] = React.useState(false);
       const [manual, setManual] = React.useState(false);
+      const [label, setLabel] = React.useState(null);
       const currentId = appId ?? qq.appId;
+      const lastDesktopPush = qq.pushHistory?.find(entry => entry.kind === 'desktop');
       async function save(input) {
         setBusy(true);
         setNotice('');
         try {
           const res = await fetch('/api/ai-companion/qq', {method: 'POST',
-            headers: {'Content-Type': 'application/json'}, body: JSON.stringify(input)});
+            headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...input,accountId:qq.accountId})});
           const result = await res.json();
           if (!res.ok) throw new Error(result.error || '保存失败。');
-          setSecret('');
-          setAppId(null);
-          setShareOwner(false);
+          if (input.action === 'rename') setLabel(null);
+          if (['authorize','connect','disconnect'].includes(input.action)) {
+            setSecret('');
+            setAppId(null);
+            setShareOwner(false);
+          }
           if (input.action === 'connect') setManual(false);
-          const messages = {authorize: '账号已授权。', disconnect: '连接已关闭。', connect: '配置已保存，正在连接。'};
+          const messages = {authorize: '账号已授权。', disconnect: '连接已关闭。', connect: '配置已保存，正在连接。',
+            desktopRecipient: input.openId ? '桌面任务推送已开启。' : '桌面任务推送已关闭。',rename:'机器人备注已保存。'};
           setNotice(messages[input.action] || '');
           refresh();
         } catch (err) { setNotice(err.message || '无法连接设置服务。'); }
@@ -211,7 +272,7 @@ window.__ModuleLoader__.load({
             h('header', {className: 'ac-hero'},
               h('div', {className: 'ac-hero-top'}, h('span', {className: 'ac-chat-icon', 'aria-hidden': true}, h('i')),
                 h('span', {className: 'ac-status', 'data-state': qq.connection, role: 'status'}, connectionLabels[qq.connection] || '未连接')),
-              h('h3', null, 'QQ 机器人'),
+              h('h3', null, qq.label || 'QQ 机器人'),
               h('p', null, qq.appId ? h('code', null, 'AppID · ' + qq.appId) : '使用手机 QQ 扫码，或填写机器人凭据完成接入。'),
               h('div', {className: 'ac-actions'},
                 h('button', {type: 'button', className: 'ac-scan', disabled: busy || scanning, onClick: () => {setManual(false); void save({action: 'scan'});}}, '扫码接入'),
@@ -226,9 +287,15 @@ window.__ModuleLoader__.load({
               h('p', {className: 'ac-hint'}, '用已授权的 QQ 私聊发送 /ping，机器人会直接回复「QQ 收发正常」。')),
             qq.gatewayError && h('p', {role: 'alert'}, qq.gatewayError),
             qq.lastError && qq.lastError !== qq.gatewayError && h('p', {role: 'alert'}, qq.lastError),
-            qq.appId && (manual || scanning) && h('p', {className: 'ac-hint'}, '接入其他 AppID 会替换当前机器人，新机器人需要重新配对。'),
+            qq.accountId && h('form',{className:'ac-card',onSubmit:e=>{
+              e.preventDefault(); void save({action:'rename',label:label ?? qq.label ?? ''});
+            }},h('label',{className:'ac-field'},'机器人备注',h('input',{value:label ?? qq.label ?? '',maxLength:48,
+              placeholder:'例如：天气助手',onChange:e=>setLabel(e.target.value)})),
+              h('button',{type:'submit',disabled:busy || label === null},'保存备注')),
             qq.scan && h('div', {className: 'ac-card ac-scan-panel', 'aria-live': 'polite'},
-              h('p', null, {loading: '正在获取二维码…', waiting: '用手机 QQ 扫码并在腾讯页面确认绑定。', connecting: '正在连接机器人…', failed: '扫码接入未完成，可重新发起。'}[qq.scan.phase]),
+              h('p', null, qq.scan.error || {loading: '正在获取二维码…', waiting: '用手机 QQ 扫码并在腾讯页面确认绑定。', select:'选择要接入的 AppID', connecting: '正在连接机器人…', failed: '扫码接入未完成，可重新发起。'}[qq.scan.phase]),
+              qq.scan.phase === 'select' && qq.scan.appIds.map(id=>h('button',{key:id,type:'button',disabled:busy,
+                onClick:()=>save({action:'selectScanned',appId:id})},id)),
               qq.scan.image && h('img', {src: qq.scan.image, width: 220, height: 220, alt: 'QQ 机器人绑定二维码'}),
               scanning && h('p', null, h('button', {type: 'button', disabled: busy, onClick: () => save({action: 'cancelScan'})}, '取消扫码'))),
             manual && h('form', {className: 'ac-card ac-manual', onSubmit: event => {
@@ -236,22 +303,27 @@ window.__ModuleLoader__.load({
               void save({action: 'connect', appId: currentId.trim(), appSecret: secret});
             }},
               h('h3', null, '机器人凭据'),
-              h('label', {className: 'ac-field'}, 'AppID', h('input', {required: true, value: currentId, pattern: '[0-9]+', inputMode: 'numeric',
+              h('label', {className: 'ac-field'}, 'AppID', h('input', {required: true, value: currentId, readOnly:Boolean(qq.accountId && qq.appId), pattern: '[0-9]+', inputMode: 'numeric',
                 onChange: event => setAppId(event.target.value)})),
               h('label', {className: 'ac-field'}, 'AppSecret', h('input', {type: 'password', required: !priorSecret, autoComplete: 'new-password',
                 placeholder: priorSecret ? '留空使用已有密钥' : '输入 QQ 开放平台提供的密钥',
                 value: secret, onChange: event => setSecret(event.target.value)})),
               h('button', {type: 'submit', disabled: busy}, '保存并连接')),
+            qq.mode === 'official' && h('section', {className:'ac-card', 'aria-label':'接管 DSH 消息'},
+              h('h3',null,'接管 DSH 消息'),
+              h('p',null,'将各工作区中由你发起的桌面任务的最终文字推送到 QQ。已绑定的定时任务沿用原收件人。'),
+              h('label',{className:'ac-field'},'桌面任务收件人',h('select',{
+                value:qq.desktopRecipient || '', disabled:busy,
+                onChange:e=>save({action:'desktopRecipient',appId:qq.appId,openId:e.target.value})
+              },h('option',{value:''},'关闭推送'),...(qq.allowedUsers ?? []).map(id=>h('option',{key:id,value:id},id)))),
+              !qq.allowedUsers?.length && h('p',{className:'ac-hint'},'先在下方「账号与权限」配对并授权你的 QQ。'),
+              lastDesktopPush && h('p',{role:'status'},'最近一次桌面推送 · ' +
+                new Date(lastDesktopPush.time).toLocaleString() + ' · ' + lastDesktopPush.status)),
+            h(ScheduleStatus, {key:'push-'+qq.appId, qq, refresh}),
             h(ConversationSettings, {key: qq.appId, qq, refresh, pickDirectory}),
-            qq.mode === 'official' && qq.scheduleAvailable && h('section',{className:'ac-card','aria-label':'QQ 主动推送'},
-              h('h3',null,'QQ 主动推送'),
-              h('p',null,qq.harness ? '直接在 QQ 私聊说「每天早上 8 点发天气预报」。任务结果会发回同一个 QQ 私聊。'
-                : '选择「DSH 工作区与模型」作为回复方式后，即可在 QQ 私聊创建定时任务。'),
-              h('p',null,'在手机 QQ 的机器人资料页开启「允许主动发送」。'),
-              qq.lastPush && h('p',{role:'status'},new Date(qq.lastPush.time).toLocaleTimeString() + ' · ' + qq.lastPush.status),
               qq.schedulePush && h('button',{type:'button',disabled:busy,onClick:()=>save({
                 action:'schedulePush',appId:qq.appId,taskIds:[]
-              })},'关闭旧版手动推送')),
+              })},'关闭旧版手动推送'),
             (qq.connection === 'connected' || qq.allowedUsers?.length > 0) && h('section', {className: 'ac-card'},
               h('header', {className: 'ac-section-head'}, h('h3', null, '账号与权限')),
               qq.connection === 'connected' && h(React.Fragment, null,
@@ -268,7 +340,7 @@ window.__ModuleLoader__.load({
                 h('ul', null, ...qq.allowedUsers.map(id => h('li', {key: id}, id, id === qq.ownerOpenId && ' · 与主人共享记忆'))))),
             notice && h('p', {role: 'status'}, notice)));
     }
-    function ImageSettings({settings, refresh}) {
+    function ImageSettings({settings, refresh, accountId}) {
       const [draft, setDraft] = React.useState(null);
       const [key, setKey] = React.useState('');
       const [busy, setBusy] = React.useState(false);
@@ -284,7 +356,7 @@ window.__ModuleLoader__.load({
         setNotice('');
         try {
           const res = await fetch('/api/ai-companion/images', {method:'POST', headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({enabled:value.enabled, endpoint:value.endpoint, model:value.model, apiKey:key})});
+            body:JSON.stringify({accountId, enabled:value.enabled, endpoint:value.endpoint, model:value.model, apiKey:key})});
           const saved = await res.json();
           if (!res.ok) throw new Error(saved.error || '保存失败，请重试。');
           setDraft(saved);
@@ -333,7 +405,7 @@ window.__ModuleLoader__.load({
         setAudio('');
         try {
           const res = await fetch('/api/ai-companion/voice', {method:'POST', headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({...value, apiKey:value.apiKey || '', asrKey:value.asrKey || ''})});
+            body:JSON.stringify({...value, accountId:qq?.accountId, apiKey:value.apiKey || '', asrKey:value.asrKey || ''})});
           const next = await res.json();
           if (!res.ok) throw new Error(next.error || '语音设置未保存。');
           setDraft(next);
@@ -342,7 +414,7 @@ window.__ModuleLoader__.load({
           if (preview) {
             setNotice('设置已保存，正在调用语音服务并测试 QQ 音频转换…');
             const response = await fetch('/api/ai-companion/voice/test', {method:'POST',
-              headers:{'Content-Type':'application/json'}, body:'{}', signal:AbortSignal.timeout(90000)});
+              headers:{'Content-Type':'application/json'}, body:JSON.stringify({accountId:qq?.accountId}), signal:AbortSignal.timeout(90000)});
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || '试听失败，请查看下方语音状态。');
             setAudio(result.audio);
@@ -398,7 +470,7 @@ window.__ModuleLoader__.load({
             ' · 收到' + (qq.lastMessage.inputType || '消息') + ' · ' + qq.lastMessage.status),
           qq?.lastError && h('p',{role:'alert'},qq.lastError)));
     }
-    function CharacterName({name, editable, onSaved}) {
+    function CharacterName({name, accountId, editable, onSaved}) {
       const [draft, setDraft] = React.useState(null);
       const [saving, setSaving] = React.useState(false);
       const [error, setError] = React.useState('');
@@ -411,7 +483,7 @@ window.__ModuleLoader__.load({
         setError('');
         try {
           const response = await fetch('/api/ai-companion/name', {method:'POST',
-            headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:draft.trim()})});
+            headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:draft.trim(),accountId})});
           const result = await response.json();
           if (!response.ok) throw new Error(result.error || '名字未保存，请重试。');
           onSaved(result.name);
@@ -426,21 +498,62 @@ window.__ModuleLoader__.load({
         h('button', {type:'button', disabled:saving, onClick:() => setDraft(null)}, '取消'),
         error && h('span', {role:'alert'}, error));
     }
+    const stateFields = [
+      {key:'mood',label:'心情',min:-1,max:1,step:0.01},
+      {key:'energy',label:'精力',min:0,max:100,step:0.1},
+      {key:'trust',label:'信任度',min:0,max:100,step:0.1},
+      {key:'bpm',label:'模拟心率',min:40,max:200,step:1}
+    ];
+    function StateEditor({state,accountId,refresh}) {
+      const [draft,setDraft] = React.useState(null);
+      const [saving,setSaving] = React.useState(false);
+      const [error,setError] = React.useState('');
+      function edit() {
+        setError('');
+        const values = Object.fromEntries(stateFields.map(({key,step}) =>
+          [key,String(Number(state[key].toFixed(step === 1 ? 0 : step === 0.1 ? 1 : 2)))]));
+        setDraft({values,changes:{}});
+      }
+      if (!draft) return h('button',{type:'button',onClick:edit},'调整模拟状态');
+      async function save(e) {
+        e.preventDefault();
+        setSaving(true); setError('');
+        try {
+          const response = await fetch('/api/ai-companion/state',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({accountId,changes:draft.changes})});
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || '状态未保存。');
+          setDraft(null); refresh();
+        } catch (err) { setError(err.message || '状态未保存。'); }
+        finally { setSaving(false); }
+      }
+      return h('form',{onSubmit:save,'aria-label':'调整模拟状态'},
+        h('div',{className:'ac-fields'},...stateFields.map(({key,label,min,max,step})=>
+          h('label',{key,className:'ac-field'},label+'（'+min+' ～ '+max+'）',h('input',{
+            type:'number',min,max,step,required:true,disabled:saving,value:draft.values[key],
+            onChange:e=>setDraft({values:{...draft.values,[key]:e.target.value},changes:{...draft.changes,[key]:e.target.valueAsNumber}})
+          })))),
+        h('div',{className:'ac-actions'},
+          h('button',{type:'submit',disabled:saving || !Object.keys(draft.changes).length},'保存状态'),
+          h('button',{type:'button',disabled:saving,onClick:()=>setDraft(null)},'取消')),
+        error && h('p',{role:'alert'},error));
+    }
     function StatusPage({pickDirectory}) {
       const [tab, setTab] = React.useState('角色状态');
+      const [accountId, setAccountId] = React.useState('primary');
+      const [adding, setAdding] = React.useState(false);
+      const [accountError, setAccountError] = React.useState('');
       const [data, setData] = React.useState(null);
       const [savingGender, setSavingGender] = React.useState(false);
       const [genderError, setGenderError] = React.useState('');
       async function chooseGender(gender) {
-        if (savingGender || data?.gender === gender) return;
+        if (savingGender || role?.gender === gender) return;
         setSavingGender(true);
         setGenderError('');
         try {
           const response = await fetch('/api/ai-companion/gender', {method: 'POST',
-            headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gender})});
+            headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gender,accountId:selected?.accountId})});
           if (!response.ok) throw new Error();
-          const saved = await response.json();
-          setData(previous => ({...previous, gender: saved.gender}));
           refresh();
         } catch { setGenderError('角色选择未保存，请重试。'); }
         finally { setSavingGender(false); }
@@ -448,6 +561,16 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState('');
       const [busy, setBusy] = React.useState(true);
       const [revision, refresh] = React.useReducer(value => value + 1, 0);
+      async function addAccount() {
+        setAdding(true);
+        setAccountError('');
+        try {
+          const result = await qqAction({action:'addAccount'});
+          setAccountId(result.accountId);
+          refresh();
+        } catch (err) { setAccountError(err.message); }
+        finally { setAdding(false); }
+      }
       React.useEffect(() => {
         const controller = new AbortController();
         let pending = false;
@@ -475,7 +598,12 @@ window.__ModuleLoader__.load({
         return () => { controller.abort(); clearInterval(timer); };
       }, [revision]);
       const secondary = {color: 'var(--dsw-alias-label-secondary, #888)', fontSize: 13};
-      const state = data?.state;
+      const accounts = data?.qq?.accounts;
+      const selected = accounts ? accounts.find(bot=>bot.accountId === accountId) : data?.qq;
+      const role = accounts ? selected?.role : data;
+      const state = role?.state;
+      const images = accounts ? selected?.images : data?.images;
+      const voice = accounts ? selected?.voice : data?.voice;
       const metrics = state ? [
         ['心情', state.mood.toFixed(2), '-1 ～ 1'],
         ['精力', state.energy.toFixed(1), '/ 100'],
@@ -495,21 +623,25 @@ window.__ModuleLoader__.load({
             onClick: () => setTab(label)}, label))),
         error && h('p', {role: 'alert'}, error),
         !data && !error && h('p', {role: 'status', style: secondary}, '正在读取角色状态…'),
-        tab === 'QQ Bot' && data && (data.qq ? h(QQPanel, {qq: data.qq, refresh, pickDirectory}) : h('p', null, '需要 DSH 主人权限才能管理 QQ Bot。')),
-        tab === '生图' && data && (data.images ? h(ImageSettings, {settings:data.images, refresh}) : h('p', null, '需要 DSH 主人权限才能管理生图 API。')),
-        tab === '语音' && data && (data.voice ? h(VoiceSettings, {key:data.voice.character, settings:data.voice, refresh, qq:data.qq})
+        accounts && h('section',{className:'ac-qq ac-card','aria-label':'机器人管理'},
+          h('label',{className:'ac-field'},'当前机器人',h('select',{value:accountId,disabled:savingGender,onChange:e=>{setAccountId(e.target.value);setGenderError('');}},
+            ...accounts.map(bot=>h('option',{key:bot.accountId,value:bot.accountId},
+              (bot.label || (bot.appId ? 'QQ 机器人' : '待接入机器人')) + (bot.appId ? ' · '+bot.appId : '') +
+              (bot.connection ? ' · '+(connectionLabels[bot.connection] || '未连接') : ''))))),
+          tab === 'QQ Bot' && h('button',{type:'button',disabled:adding,onClick:addAccount},'添加机器人'),
+          accountError && h('p',{role:'alert'},accountError)),
+        tab === 'QQ Bot' && data && (selected ? h(QQPanel, {key:accountId,qq:selected,refresh,pickDirectory}) : h('p', null, accounts ? '正在读取机器人设置…' : '需要 DSH 主人权限才能管理 QQ Bot。')),
+        tab === '生图' && data && (images ? h(ImageSettings, {key:accountId,accountId:selected?.accountId,settings:images,refresh}) : h('p', null, '需要 DSH 主人权限才能管理生图 API。')),
+        tab === '语音' && data && (voice ? h(VoiceSettings, {key:accountId+'-'+voice.character,settings:voice,refresh,qq:selected})
           : h('p', null, '需要 DSH 主人权限才能管理语音。')),
-        tab === '角色状态' && data && h('div', {className: 'ac-profile'},
-          h('img', {src: data.gender === 'male' ? '/api/ai-companion/character-male.webp' : '/api/ai-companion/character.webp',
-            alt: data.name + '的' + (data.gender === 'male' ? '男性' : '女性') + '角色立绘', width:800, height:1000}),
+        tab === '角色状态' && role && h('div', {className: 'ac-profile',key:accountId},
+          h('img', {src: role.gender === 'male' ? '/api/ai-companion/character-male.webp' : '/api/ai-companion/character.webp',
+            alt: role.name + '的' + (role.gender === 'male' ? '男性' : '女性') + '角色立绘', width:800, height:1000}),
           h('div', {className: 'ac-profile-info'},
-          h(CharacterName, {name:data.name, editable:data.canEditName, onSaved:name => {
-            setData(previous => ({...previous, name}));
-            refresh();
-          }}),
+          h(CharacterName, {name:role.name,accountId:selected?.accountId,editable:data.canEditName,onSaved:refresh}),
           data.canEditGender && h('div', {className: 'ac-tabs', role: 'group', 'aria-label': '角色性别', style: {marginTop:0}},
             ...[['female','女'], ['male','男']].map(([gender,label]) => h('button', {key:gender, type:'button',
-              disabled:savingGender, 'aria-pressed':(data.gender || 'female') === gender, onClick:() => chooseGender(gender)}, label))),
+              disabled:savingGender, 'aria-pressed':(role.gender || 'female') === gender, onClick:() => chooseGender(gender)}, label))),
           genderError && h('p', {role:'alert'}, genderError),
           error && h('p', {style: secondary}, '以下显示上次读取的状态'),
           h('dl', {className: 'ac-metrics'},
@@ -517,7 +649,8 @@ window.__ModuleLoader__.load({
               h('dt', {style: secondary}, label),
               h('dd', null,
                 value, h('span', {style: {...secondary, marginLeft: 6}}, unit))))),
-          h('p', {style: secondary}, '数值由角色规则模拟，每 5 秒自动刷新。'))));
+          h('p', {style: secondary}, '数值由角色规则模拟，每 5 秒自动刷新。'),
+          data.canEditName && h('div',{className:'ac-qq'},h(StateEditor,{state,accountId:selected?.accountId,refresh})))));
     }
     function apply(ctx) {
       ctx.slots.inject('settings.section', () => ctx.slots.register({

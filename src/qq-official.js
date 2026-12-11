@@ -83,7 +83,19 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
       let speak = false;
       if (controller.signal.aborted) return;
       const target = {scope: 'c2c', targetId: senderId, msgId: messageId};
-      if (ping) {
+      if (!audio && content.trim().toLowerCase() === '/push-test') {
+        try {
+          await bot.sendText({scope:'c2c', targetId:senderId}, '主动推送测试成功。这条消息通过 QQ 主动单聊接口发出。');
+          activity.status = 'QQ 接口已接受主动测试消息';
+          return;
+        } catch (error) {
+          const codes = [Number.isInteger(error?.httpStatus) && 'HTTP ' + error.httpStatus,
+            Number.isInteger(error?.bizCode) && 'QQ 错误码 ' + error.bizCode].filter(Boolean);
+          activity.error = '主动推送测试失败' + (codes.length ? '（' + codes.join('，') + '）' : '') +
+            '。请检查手机 QQ 的主动消息权限及机器人平台限制。';
+          text = activity.error;
+        }
+      } else if (ping) {
         text = 'QQ 收发正常。';
       } else {
         const harness = config.harness;
@@ -99,7 +111,7 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
             let llm;
             if (harness) {
               if (!engine.harnessRouting) throw new QQSessionError('DSH 会话服务尚未就绪。');
-              const bind = bindSchedule && engine.scheduleCatalog
+              const bind = bindSchedule
                 ? ids => bindSchedule(config.appId, senderId, ids) : undefined;
               llm = engine.harnessRouting.conversation(harness, config.appId, senderId, controller.signal, bind);
             }

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {createHarnessRouting} from '../src/qq-harness.js';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -9,13 +11,222 @@ import test from 'node:test';
 import { WebSocketServer } from 'ws';
 import { QQBot } from '@tencent-connect/qqbot-nodejs';
 import { startOfficialQQ } from '../src/qq-official.js';
-import { createQQSettings, loadScheduleRoutes, managedQQ } from '../src/qq-settings.js';
+import { createQQSettings, loadScheduleRoutes, loadPushHistory, managedQQ } from '../src/qq-settings.js';
 import { startServer } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
 import { ImageGeneration, imagePrompt } from '../src/image-generation.js';
 import { VoiceSettings } from '../src/voice.js';
 import { observeScheduleReplies } from '../src/qq-schedule.js';
+import { openQQAccounts } from '../src/qq-accounts.js';
+import { Companion } from '../src/engine.js';
 import { decode, getDuration, isSilk } from 'silk-wasm';
+
+test('recover the observed weather route without a schedule catalog and retain the push result after restart', async t => {
+  const dir = await mkdtemp(join(tmpdir(),'qq-diagnostic-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const config = {dataDir:dir,qq:{mode:'official',enabled:true,appId:'42',allowedUsers:['alice']}};
+  const sent = [];
+  const start = () => ({status:()=>({}),close(){},sendProactive:(id,text)=>sent.push([id,text])});
+  const manager = createQQSettings(config,{},start);
+  const id = 'schedule-weather';
+  const events = [
+    {type:'turn/start',data:{turn:1}},
+    {type:'user/message',data:{source:{kind:'schedule'},content:[{type:'text',text:'[SCHEDULE REMINDER]\nschedule_id_json: "schedule-weather"'}]}},
+    {type:'assistant/message',data:{turn:1,message:{content:[{type:'text',text:'天气报告。'}]}}},
+    {type:'turn/end',seq:3,data:{turn:1,reason:{kind:'completed'}}}
+  ];
+  const session = {eventAt:seq=>events[seq]};
+  let observe;
+  observeScheduleReplies({on:(_,fn)=>{observe=fn;}},manager);
+  observe(session,events[3]);
+  await until(()=>manager.status().lastPush?.status.includes('收件人'));
+  assert.deepEqual(sent,[]);
+  const inspect = {action:'inspectSchedules',appId:'42'};
+  assert.equal((await manager.update(inspect)).tasks[0].id,id);
+  const repair = {action:'repairSchedule',appId:'42',id,openId:'alice'};
+  await assert.rejects(manager.update({...repair,openId:'unknown'}));
+  await assert.rejects(manager.update({...repair,id:'schedule-unseen'}));
+  await manager.update(repair);
+  const newSession = {eventAt:seq=>events[seq]};
+  observe(newSession,events[3]);
+  observe(newSession,events[3]);
+  await until(()=>manager.status().lastPush?.status === 'QQ 接口已接受推送');
+  assert.deepEqual(sent,[['alice','天气报告。']]);
+  await manager.close();
+  const saved = await loadPushHistory(dir);
+  assert.ok(!JSON.stringify(saved).includes('天气报告。'));
+  const reopened = createQQSettings(config,{},start,undefined,await loadScheduleRoutes(dir),saved);
+  assert.equal(reopened.status().lastPush.status,'QQ 接口已接受推送');
+  assert.equal((await reopened.update(inspect)).tasks[0].openId,'alice');
+  await reopened.close();
+});
+
+test('an unbound legacy QQ task recovers its private recipient before the first push', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'qq-old-task-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const route = {model:{provider:'mock',model:'test'}};
+  const config = {dataDir:dir, qq:{mode:'official',enabled:true,appId:'1234',harness:route,allowedUsers:['alice','bob']}};
+  const sourceId = 'qq-companion-' + createHash('sha256').update(JSON.stringify(
+    [dir,'1234','bob',null,join(dir,'qq-workspace'),'mock','test',null])).digest('hex');
+  const event = (type, data) => ({type,data});
+  function creation(turn, id, origin, nested) {
+    const name = nested ? 'run_code' : 'schedule_create';
+    const content = [{type:'text',text:JSON.stringify({status:'active',id})}];
+    const marker = '这是 QQ 私聊。结合此前对话理解本条请求。';
+    return [
+      event('turn/start',{turn}),
+      event('system/message',{turn,message:{content:[{type:'text',text:origin === 'desktop' ? 'Desktop' : marker}]}}),
+      event('user/message',{source:{kind:'user'},content:[{type:'text',text:marker}]}),
+      event('user/message',{source:{kind:'time-context',form:'snapshot'},content:[{type:'text',text:'系统时间'}]}),
+      ...(origin === 'mixed' ? [event('user/message',{source:{kind:'user'}})] : []),
+      ...(origin === 'memory' ? [event('user/message',{source:{kind:'memory'}})] : []),
+      event('tool/call',{turn,name,callId:'call'}),
+      nested ? event('tool/ptc-dispatch',{name:'schedule_create',rootCallId:'call',content}) :
+        event('tool/result',{turn,message:{source:{callId:'call'},content}}),
+      event('turn/end',{turn,reason:{kind:'completed'}})
+    ];
+  }
+  const events = [...creation(1,'schedule-own','qq',true), ...creation(2,'schedule-desktop','desktop',false),
+    ...creation(3,'schedule-mixed','mixed',false), ...creation(4,'schedule-memory','memory',false)];
+  let reads = 0;
+  let closed = 0;
+  const routing = createHarnessRouting({get:()=>undefined, agents:{get:()=>undefined}, sessionPersistence:{
+    stat:async id=>id === sourceId,
+    async open(id,mode) {
+      assert.equal(id,sourceId);
+      assert.equal(mode,'read');
+      reads++;
+      return {inheritedEventCount:3,read:async offset => {assert.equal(offset,3);return {events};},close:()=>{closed++;}};
+    }
+  }},config);
+  const sent = [];
+  const engine = {harnessRouting:routing};
+  const manager = createQQSettings(config,engine,()=>({sendProactive:async (...args)=>sent.push(args),close(){}}));
+  t.after(()=>manager.close());
+  manager.deliverScheduleReply(['schedule-desktop','schedule-own'],'private mixed result');
+  manager.deliverScheduleReply(['schedule-mixed'],'private desktop steering');
+  manager.deliverScheduleReply(['schedule-memory'],'historical ownership not confirmed');
+  manager.deliverScheduleReply(['schedule-own'],'weather');
+  await until(()=>sent.length === 1);
+  assert.deepEqual(sent,[['bob','weather']]);
+  assert.deepEqual(await loadScheduleRoutes(dir),{'1234':{'schedule-own':'bob'}});
+  assert.equal(closed,reads);
+  const previousReads = reads;
+  manager.deliverScheduleReply(['schedule-own'],'next occurrence');
+  await until(()=>sent.length === 2);
+  assert.equal(reads,previousReads);
+});
+
+test('desktop forwarding sends catalogued desktop jobs once and preserves private task ownership', async t => {
+  const dir = await mkdtemp(join(tmpdir(),'qq-desktop-'));
+  const config = {dataDir:dir,qq:{mode:'official',enabled:true,appId:'42',allowedUsers:['alice','bob']}};
+  const sent = [];
+  const engine = {scheduleCatalog:async()=>[
+    {id:'schedule-weather',involvedSessionIds:['desktop-room']},
+    {id:'schedule-private',involvedSessionIds:['qq-companion-other','desktop-room']},
+    {id:'schedule-legacy',involvedSessionIds:[]}
+  ]};
+  const manager = createQQSettings(config,engine,()=>({status:()=>({}),close(){},
+    sendProactive:async(id,text)=>sent.push([id,text])}),undefined,{'42':{'schedule-bound':'bob'}});
+  t.after(async () => {
+    await manager.close();
+    await rm(dir,{recursive:true,force:true});
+  });
+  const desktop = {desktopSession:true};
+  manager.deliverDesktopReply('默认关闭');
+  manager.deliverScheduleReply(['schedule-weather'],'开启前',desktop);
+  await until(()=>manager.status().lastPush?.status.includes('收件人'));
+  await manager.update({action:'desktopRecipient',appId:'42',openId:'alice'});
+  manager.deliverScheduleReply(['schedule-private'],'其他 QQ 会话',desktop);
+  manager.deliverScheduleReply(['schedule-legacy'],'来源缺失',desktop);
+  manager.deliverScheduleReply(['schedule-private','schedule-weather'],'混合来源',desktop);
+  manager.deliverScheduleReply(['schedule-bound','schedule-weather'],'不同收件人',desktop);
+  manager.deliverScheduleReply(['schedule-bound'],'含桌面插话',{...desktop,desktopPrompt:true});
+  manager.deliverScheduleReply(['schedule-bound'],'原私聊',desktop);
+  manager.deliverScheduleReply(['schedule-weather'],'桌面天气',desktop);
+  manager.deliverDesktopReply('普通桌面任务');
+  await until(()=>sent.some(([,text])=>text === '普通桌面任务'));
+  assert.deepEqual(sent,[['bob','原私聊'],['alice','桌面天气'],['alice','普通桌面任务']]);
+});
+
+test('DSH change notices can share the reminder turn only for the same task', () => {
+  let observe;
+  const sent = [];
+  observeScheduleReplies({on:(_type,callback)=>{observe=callback;}}, {
+    deliverScheduleReply:(ids,text)=>sent.push([ids,text]),
+    noteIncompleteSchedule:()=>assert.fail('expected output')
+  });
+  const session = {};
+  const emit = (type,data)=>observe(session,{type,data});
+  const input = (header,id)=>emit('user/message',{source:{kind:'schedule'},
+    content:[{type:'text',text:header+'\nschedule_id_json: '+JSON.stringify(id)}]});
+  for (const [turn, notice, reminder] of [[1,'other','mine'],[2,'mine',null],[3,'mine','mine']]) {
+    emit('turn/start',{turn});
+    input('[SCHEDULE CHANGE]',notice);
+    if (reminder) input('[SCHEDULE REMINDER]',reminder);
+    emit('assistant/message',{turn,message:{content:[{type:'text',text:'今日天气'}]}});
+    emit('turn/end',{turn,reason:{kind:'max-tokens'}});
+  }
+  assert.deepEqual(sent,[[['mine'],'今日天气\n（已达到本轮输出上限）']]);
+});
+
+test('schedule replies accept native step context but hold human and unknown messages regardless of text', () => {
+  let observe;
+  const sent = [], statuses = [];
+  observeScheduleReplies({on:(_name,callback)=>{observe=callback;}},{
+    deliverScheduleReply:(ids,text)=>sent.push({ids,text}),
+    noteScheduleStatus:(_ids,text)=>statuses.push(text)
+  });
+  const nativeSources = [{kind:'time-context',form:'snapshot'},{kind:'agent-instructions',form:'instructions'},
+    {kind:'working-directory'},{kind:'skill-catalog',form:'catalog'},{kind:'model-selection',form:'notice'},
+    {kind:'plan-mode',form:'notice'},{kind:'ptc-mode'},{kind:'todo-reminder',form:'snapshot'},
+    {kind:'tmux-context',form:'snapshot'},{kind:'skill-invocation',form:'instructions'}];
+  for (const extra of [null,{kind:'user'},{kind:'team-message'},{kind:'time-context',form:'other'},{}]) {
+    const session = {};
+    const event = (type,data)=>observe(session,{type,data});
+    const input = (source,text)=>event('user/message',{source,content:[{type:'text',text}]});
+    event('turn/start',{turn:1});
+    input(nativeSources[0],'时钟');
+    input({kind:'schedule'},'[SCHEDULE REMINDER]\nschedule_id_json: "schedule-weather"');
+    event('assistant/message',{turn:1,message:{content:[{type:'tool-call'}]}});
+    for (const source of nativeSources) input(source,'上下文');
+    if (extra) input(extra,'<system-reminder>现在是早上七点</system-reminder>');
+    event('assistant/message',{turn:1,message:{content:[{type:'text',text:'今日晴，25°C。'}]}});
+    event('turn/end',{turn:1,reason:{kind:'completed'}});
+    if (extra) assert.ok(statuses.at(-1).includes('来源 ' + (extra.kind ?? 'unknown')));
+  }
+  assert.deepEqual(sent,[{ids:['schedule-weather'],text:'今日晴，25°C。'}]);
+});
+
+for (const kind of ['desktop','schedule']) {
+  test(kind + ' push ignores native memory and still blocks other inputs', () => {
+    for (const extra of [[],['memory'],['memory','user'],['memory','user-approval']]) {
+      let observe;
+      const sent = [];
+      observeScheduleReplies({on:(_,handler)=>{observe=handler;}},{
+        deliverDesktopReply:text=>sent.push(['desktop',text]),
+        deliverScheduleReply:(ids,text)=>sent.push([...ids,text])
+      });
+      const events = [];
+      const session = {id:'desktop-session',eventAt:seq=>events[seq]};
+      function emit(type,data) {
+        const event = {seq:events.length,type,data};
+        events.push(event);
+        observe(session,event);
+      }
+      const input = (source,text)=>emit('user/message',{source,content:[{type:'text',text}]});
+      emit('turn/start',{turn:1});
+      if (kind === 'desktop') input({kind:'user',rpcId:'desktop-request'},'请整理库存');
+      else input({kind:'schedule'},'[SCHEDULE REMINDER]\nschedule_id_json: "schedule-stock"');
+      for (const source of extra) input({kind:source},'相同文本，仅来源不同');
+      emit('assistant/message',{turn:1,message:{content:[{type:'text',text:'库存整理完成'}]}});
+      emit('turn/end',{turn:1,reason:{kind:'completed'}});
+      observe(session,events.at(-1));
+      assert.deepEqual(sent,extra.some(source=>source !== 'memory') ? [] :
+        [[kind === 'desktop' ? 'desktop' : 'schedule-stock','库存整理完成']],JSON.stringify(extra));
+    }
+  });
+}
 
 test('draw commands and direct requests are distinguished from ordinary chat', () => {
   for (const text of ['你会画图吗？','不想画一只猫','生成一张表格','/drawer']) assert.equal(imagePrompt(text),null);
@@ -101,6 +312,136 @@ test('QR login rotates and cancels attempts, then saves only confirmed credentia
   assert.deepEqual(manager.status().allowedUsers, ['scanner']);
 });
 
+test('two official gateways isolate replies, permissions, routes, media and push bindings across restart', async t => {
+  const dir = await mkdtemp(join(tmpdir(),'qq-multiple-'));
+  const sockets = new Map(), turns = [], replies = [];
+  const http = createServer(async (req,res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const bot = req.headers.authorization?.split(' ').at(-1);
+    res.setHeader('Content-Type','application/json');
+    if (req.url === '/app/getAppAccessToken') {
+      const {appId,clientSecret} = JSON.parse(raw);
+      if (clientSecret !== 'local-secret-'+appId) res.writeHead(403);
+      return res.end(JSON.stringify({access_token:appId,expires_in:3600}));
+    }
+    if (req.url === '/gateway') return res.end(JSON.stringify({url:'ws://127.0.0.1:'+http.address().port+'/'+bot}));
+    replies.push({bot,...JSON.parse(raw)});
+    res.end(JSON.stringify({id:'ok'}));
+  });
+  const gateway = new WebSocketServer({server:http});
+  gateway.on('connection',(ws,req)=>{
+    const id = req.url.slice(1);
+    sockets.set(id,ws);
+    ws.on('message',raw=>{
+      const packet = JSON.parse(raw);
+      if (packet.op === 2) ws.send(JSON.stringify({op:0,t:'READY',s:1,d:{session_id:'s-'+id,user:{id}}}));
+      if (packet.op === 6) ws.send(JSON.stringify({op:0,t:'RESUMED',s:1,d:{}}));
+      if (packet.op === 1) ws.send(JSON.stringify({op:11}));
+    });
+    ws.send(JSON.stringify({op:10,d:{heartbeat_interval:30000}}));
+  });
+  http.listen(0,'127.0.0.1');
+  await once(http,'listening');
+  const base = 'http://127.0.0.1:'+http.address().port;
+  const start = (settings,worker,bind) => startOfficialQQ(settings,worker,options=>new QQBot({...options,baseUrl:base,tokenBaseUrl:base}),bind);
+  const legacy = {mode:'official',enabled:true,appId:'101',appSecret:'local-secret-101',allowedUsers:['same']};
+  await writeFile(join(dir,'qq-official.private.json'),JSON.stringify(legacy));
+  const options = {dataDir:dir,ownerId:'owner',qq:await managedQQ(dir),character:{name:'澜',persona:'你是澜，热爱生活。'},heartbeatMs:60000};
+  async function startEngine() {
+    const e = await new Companion(options,{complete:async ([prompt])=>{turns.push(prompt.content);return '默认回复';}}).start();
+    e.images = await ImageGeneration.open(dir);
+    e.voice = await VoiceSettings.open(dir);
+    e.scheduleCatalog = async()=>[{id:'schedule-private'}];
+    e.harnessRouting = {select:async args=>({model:args.model}),conversation:route=>({
+      complete:async ([prompt])=>{turns.push(prompt.content);return route.model.model;}
+    })};
+    return e;
+  }
+  let engine = await startEngine();
+  let accounts;
+  t.after(async()=>{
+    await accounts?.close();
+    await engine.stop();
+    for (const ws of gateway.clients) ws.terminate();
+    gateway.close();
+    http.closeAllConnections();
+    await new Promise(resolve=>http.close(resolve));
+    await rm(dir,{recursive:true,force:true});
+  });
+  let qr;
+  accounts = await openQQAccounts(options,engine,{start,scan:callbacks=>{qr=callbacks;}});
+  const {accountId} = await accounts.update({action:'addAccount'});
+  const second = () => accounts.status().accounts.find(s=>s.accountId === accountId);
+  const update = input => accounts.update({...input,accountId});
+  await assert.rejects(update({action:'connect',appId:'101',appSecret:'duplicate'}),/已有机器人/);
+  await update({action:'scan'});
+  qr.onSuccess([{appId:'101',appSecret:'local-secret-101'},{appId:'202',appSecret:'local-secret-202'}]);
+  await until(()=>second().scan?.phase === 'select');
+  assert.deepEqual(second().scan,{phase:'select',appIds:['101','202']});
+  await update({action:'selectScanned',appId:'202'});
+  await until(()=>accounts.status().accounts.every(s=>s.connection === 'connected'));
+  let seq = 1;
+  function inbound(appId,content) {
+    const id = String(++seq);
+    sockets.get(appId).send(JSON.stringify({op:0,t:'C2C_MESSAGE_CREATE',s:seq,d:{author:{user_openid:'same'},
+      id,content,timestamp:new Date().toISOString()}}));
+    return id;
+  }
+  inbound('202','你好');
+  await until(()=>second().lastMessage?.status.includes('尚未授权'));
+  inbound('202','/pair '+second().pairingCode);
+  await until(()=>second().pairedOpenId === 'same');
+  await update({action:'authorize',openId:'same'});
+  await update({action:'rename',label:'工作助手'});
+  await engine.setCharacterName('阿衡',accountId);
+  await engine.setGender('male',accountId);
+  await engine.setSimulatedState({energy:22,trust:16,bpm:88},accountId);
+  await update({action:'routing',appId:'202',mode:'dsh',model:{provider:'local',model:'工作模型'}});
+  await accounts.media(accountId).images.update({enabled:true,model:'my-image',endpoint:'https://example.org/v1',apiKey:'local-image-key'});
+  const voice = accounts.media(accountId).voice;
+  await voice.update({...voice.status('阿衡'),mode:'text'},'阿衡');
+  const firstReply = inbound('101','你好'), secondReply = inbound('202','你好');
+  await until(()=>replies.some(r=>r.msg_id === firstReply) && replies.some(r=>r.msg_id === secondReply));
+  assert.deepEqual(replies.map(r=>[r.bot,r.content]).sort(),[['101','默认回复'],['202','工作模型']]);
+  assert.equal(new Set(turns).size,2);
+  assert.ok(turns.some(s=>s.includes('当前角色名字：阿衡') && s.includes('"energy":22') && s.includes('角色性别：男')));
+  assert.ok(turns.some(s=>s.includes('当前角色名字：澜') && s.includes('"energy":80')));
+  assert.equal(Object.keys(engine.data.users).length,2);
+  assert.equal(accounts.status().role.state.trust,0.1);
+  assert.equal(second().role.state.trust,16.1);
+  const binding = {action:'repairSchedule',id:'schedule-private',openId:'same'};
+  await accounts.update({...binding,appId:'101'});
+  await assert.rejects(update({...binding,appId:'202'}),/其他机器人/);
+  await update({action:'desktopRecipient',appId:'202',openId:'same'});
+  accounts.deliverScheduleReply(['schedule-private'],'原任务',{desktopSession:true});
+  accounts.deliverDesktopReply('桌面完成');
+  await until(()=>replies.length === 4);
+  assert.deepEqual(replies.filter(r=>!r.msg_id).map(r=>[r.bot,r.content]).sort(),[['101','原任务'],['202','桌面完成']]);
+  await accounts.close();
+  await engine.stop();
+  engine = await startEngine();
+  accounts = await openQQAccounts({...options,qq:await managedQQ(dir)},engine,{start});
+  await until(()=>accounts.status().accounts.every(s=>s.connection === 'connected'));
+  assert.equal(second().label,'工作助手');
+  assert.equal(second().role.name,'阿衡');
+  assert.equal(second().role.gender,'male');
+  assert.equal(second().role.state.trust,16.1);
+  assert.equal(second().voice.character,'阿衡');
+  assert.equal(second().images.model,'my-image');
+  assert.equal(second().voice.mode,'text');
+  assert.equal(second().desktopRecipient,'same');
+  assert.equal(second().harness.model.model,'工作模型');
+  assert.deepEqual(second().allowedUsers,['same']);
+  assert.equal(accounts.status().images.enabled,false);
+  assert.ok(!JSON.stringify(accounts.status()).includes('local-secret'));
+  assert.ok(!JSON.stringify(accounts.status()).includes('local-image-key'));
+  await update({action:'disconnect'});
+  assert.equal(second().mode,'disabled');
+  const ping = inbound('101','/ping');
+  await until(()=>replies.some(r=>r.bot === '101' && r.msg_id === ping));
+});
+
 test('official SDK routes allowed C2C text, images and voice, and resumes after disconnection', async t => {
   const requests = [];
   const replies = [];
@@ -149,7 +490,9 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
       return res.end(JSON.stringify({file_info:'test-image-info',file_uuid:'test-uuid',ttl:3600}));
     }
     replies.push({path: req.url, body: JSON.parse(raw)});
-    if (replies.at(-1).body.msg_id === '11' || (replies.at(-1).body.msg_id === '27' && replies.at(-1).body.msg_type === 7)) {
+    const deniedProbe = req.url.endsWith('/friend/messages') && !replies.at(-1).body.msg_id &&
+      replies.at(-1).body.content.startsWith('主动推送测试');
+    if (deniedProbe || replies.at(-1).body.msg_id === '11' || (replies.at(-1).body.msg_id === '27' && replies.at(-1).body.msg_type === 7)) {
       res.statusCode = 403;
       return res.end(JSON.stringify({code:123456, message:'private-send-detail'}));
     }
@@ -461,12 +804,41 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
     event('turn/start',{turn});
     event('user/message',{source:{kind},content:[{type:'text',text:prompt}]});
     event('user/message',{source:{kind:'runtime-context'},content:[]});
+    event('user/message',{source:{kind:'memory'},content:[{type:'text',text:'会话记忆'}]});
+    event('user/message',{source:{kind:'time-context',form:'snapshot'},content:[{type:'text',text:'当前时间'}]});
     if (mixed) event('user/message',{source:{kind:'user'},content:[{type:'text',text:'私人聊天'}]});
     event('assistant/message',{turn,message:{content:[{type:'text',text:'准备调用工具'},{type:'tool-call'}]}});
     event('assistant/message',{turn,message:{content:[{type:'text',text:'今天晴，18 到 24 度。'}]}});
     event('turn/end',{turn,reason:{kind:reason}});
     event('turn/end',{turn,reason:{kind:reason}});
   }
+  const desktopSetting = {action:'desktopRecipient',appId:qq.appId,openId:'visitor'};
+  await assert.rejects(official.update({...desktopSetting,openId:'outsider'}),/已授权/);
+  await official.update(desktopSetting);
+  const owner = {kind:'user',rpcId:'req-owner'};
+  const beforeDesktop = replies.length;
+  const desktopTurn = (source, target = session, reason = 'completed') => {
+    const turn = ++turnNumber;
+    const emit = (type,data) => onEvent(target,{type,data});
+    emit('turn/start',{turn});
+    emit('user/message',{source,content:[{type:'text',text:'请完成任务'}]});
+    emit('user/message',{source:{kind:'ptc-mode'},content:[]});
+    emit('user/message',{source:{kind:'memory'},content:[{type:'text',text:'会话记忆'}]});
+    emit('assistant/message',{turn,message:{content:[{type:'text',text:'正在整理'},{type:'tool-call'}]}});
+    emit('assistant/message',{turn,message:{content:[{type:'text',text:'桌面任务完成'}]}});
+    emit('turn/end',{turn,reason:{kind:reason}});
+    emit('turn/end',{turn,reason:{kind:reason}});
+  };
+  desktopTurn({...owner,principal:{kind:'guest'}});
+  desktopTurn(owner,{id:'qq-companion-elsewhere'});
+  desktopTurn(owner,{id:'child',header:{origin:'subagent'}});
+  desktopTurn(owner,session,'cancelled');
+  desktopTurn(owner);
+  await until(()=>official.status().lastPush?.kind === 'desktop' && official.status().lastPush.status === 'QQ 接口已接受推送');
+  assert.deepEqual(replies.slice(beforeDesktop),[{path:'/v2/users/visitor/messages',body:{content:'桌面任务完成',msg_type:0}}]);
+  assert.equal((await managedQQ(dir)).desktopRecipient,'visitor');
+  await official.update({...desktopSetting,openId:''});
+  desktopTurn(owner);
   const beforePush = replies.length;
   completeScheduledTurn({kind:'user'});
   completeScheduledTurn({mixed:true});
@@ -478,6 +850,7 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
     path:'/v2/users/visitor/messages',body:{content:'今天晴，18 到 24 度。',msg_type:0}
   }]);
   await official.update({...pushConfig,taskIds:[]});
+  delete engine.scheduleCatalog;
   completeScheduledTurn();
   engine.harnessRouting.conversation = (_route,_appId,sender,_signal,bindSchedule) => ({complete:async () => {
     await bindSchedule([sender === 'visitor' ? 'schedule-weather' : 'schedule-friend']);
@@ -501,8 +874,15 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   assert.deepEqual(replies.at(-1),{
     path:'/v2/users/visitor/messages',body:{content:'今天晴，18 到 24 度。',msg_type:0}
   });
+  dispatch('visitor','push-test',{content:'/push-test'});
+  await until(()=>official.status().lastMessage?.status === 'QQ 接口已接受主动测试消息');
+  assert.equal(replies.at(-1).path,'/v2/users/visitor/messages');
+  assert.equal(replies.at(-1).body.msg_id,undefined);
+  dispatch('friend','failed-probe',{content:'/push-test'});
+  await until(()=>replies.at(-1)?.body.msg_id === 'failed-probe');
+  assert.match(replies.at(-1).body.content,/主动推送测试失败.*123456/);
   await official.update({action: 'disconnect'});
-  assert.equal(replies.length,beforePush+4);
+  assert.equal(replies.length,beforePush+7);
   assert.equal(official.status().mode, 'disabled');
   assert.equal((await managedQQ(dir)).enabled, false);
   assert.equal((await loadConfig(configFile)).qq.enabled, false);

@@ -64,6 +64,7 @@ test('desktop QQ settings accept only owner JSON actions and hide pairing detail
   assert.equal(await post('{}','application/json','/api/ai-companion/voice'),403);
   assert.equal(await post('{}','application/json','/api/ai-companion/voice/test'),403);
   assert.equal(await post('{}','application/json','/api/ai-companion/images'),403);
+  assert.equal(await post('{"accountId":"second","changes":{"trust":10}}','application/json','/api/ai-companion/state'),403);
   assert.equal(await post('{}'), 403);
   assert.equal(await post('{"name":"小葵"}','application/json','/api/ai-companion/name'), 403);
   kind = 'owner';
@@ -95,8 +96,10 @@ test('settings navigation mounts a live state page with refresh, error feedback 
   let fail = false;
   let signal;
   const actions = [];
+  let accounts;
   let previews = 0;
   let characterName = '澜';
+  let desktopRecipient = '';
   let imageConfig = {enabled:false,endpoint:'https://image.example/v1',model:'my-model',hasKey:false};
   let voiceConfig = {mode:'follow',endpoint:'https://speaker.example/v1',model:'test-speech',male:'onyx',female:'alloy',
     asrEndpoint:'',asrModel:'',emotion:true};
@@ -124,16 +127,35 @@ test('settings navigation mounts a live state page with refresh, error feedback 
         return {ok:true,json:async()=>imageConfig};
       }
       if (path === '/api/ai-companion/name') {
-        characterName = JSON.parse(options.body).name;
-        return {ok:true, json:async () => ({name:characterName})};
+        const {name,accountId} = JSON.parse(options.body);
+        if (accountId) accounts.find(bot=>bot.accountId === accountId).role.name = name;
+        else characterName = name;
+        return {ok:true, json:async () => ({name})};
+      }
+      if (path === '/api/ai-companion/state') {
+        const {accountId,changes} = JSON.parse(options.body);
+        assert.equal(accountId,'second');
+        assert.deepEqual(changes,{trust:45});
+        const {state} = accounts.find(bot=>bot.accountId === accountId).role;
+        Object.assign(state,changes);
+        return {ok:true,json:async()=>({state})};
       }
       if (path === '/api/ai-companion/qq') {
         const input = JSON.parse(options.body);
+        if (input.action === 'addAccount') {
+          accounts.push({accountId:'second',mode:'disabled',appId:'',allowedUsers:[],label:'备用机器人',
+            role:{name:'小杉',gender:'male',state:{mood:0,energy:60,trust:3,bpm:75}},
+            images:{...imageConfig,model:'second-image'},voice:{...voiceConfig,character:characterName}});
+          return {ok:true,json:async()=>({accountId:'second'})};
+        }
+        if (input.action === 'inspectSchedules') return {ok:true,json:async()=>({tasks:[
+          {id:'schedule-weather',title:'广州天气',openId:null,deliveredAt:'2026-12-08T00:00:00Z'}]})};
         if (input.action === 'catalog') return {ok:true, json:async () => ({
           workspaces:[{id:'work', title:'项目', path:'/projects/demo'}],
           models:[{provider:'p', model:'m', label:'平台 / 模型'}]
         })};
         actions.push(input);
+        if (input.action === 'desktopRecipient') desktopRecipient = input.openId;
         if (input.action === 'routing') return {ok:true, json:async () => ({harness:input})};
         return {ok: true, json: async () => ({})};
       }
@@ -143,7 +165,7 @@ test('settings navigation mounts a live state page with refresh, error feedback 
       return {ok: !fail, json: async () => ({
         name:characterName, version:metadata.version, canEditName:true, images:imageConfig, voice:{...voiceConfig,character:characterName}, state: {mood: 0, energy: 81.3, trust: 0, bpm: 73},
         qq: {mode: 'official', appId: '123', harnessAvailable:true, hasSecret: true, allowedUsers: ['visitor'], connection: 'connected',
-          scheduleAvailable:true,
+          scheduleAvailable:false, desktopRecipient, accounts,
           pairingCode: 'test-code', pairedOpenId: 'visitor'}
       })};
     }
@@ -231,6 +253,23 @@ test('settings navigation mounts a live state page with refresh, error feedback 
     assert.ok(!text.includes('QQ Bot 接入'));
     assert.equal(dom.window.document.querySelector('form'), null);
     await act(async () => button('QQ Bot').click());
+    const desktop = dom.window.document.querySelector('[aria-label="接管 DSH 消息"] select');
+    assert.equal(desktop.value,'');
+    for (const id of ['visitor','']) {
+      await act(async () => {desktop.value=id;desktop.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+      assert.deepEqual(actions.shift(),{action:'desktopRecipient',appId:'123',openId:id});
+      assert.equal(desktop.value,id);
+    }
+    const pushPanel = dom.window.document.querySelector('[aria-label="QQ 主动推送"]');
+    assert.match(pushPanel.textContent,/尚无推送记录/);
+    await act(async () => button('检查已有任务').click());
+    assert.match(pushPanel.textContent,/广州天气/);
+    assert.match(pushPanel.textContent,/此任务尚未绑定/);
+    const recipientField = pushPanel.querySelectorAll('select')[1];
+    await act(async () => {recipientField.value='visitor';recipientField.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+    await act(async () => button('绑定此任务').click());
+    assert.deepEqual(actions.shift(),{action:'repairSchedule',appId:'123',id:'schedule-weather',openId:'visitor'});
+    assert.match(pushPanel.textContent,/已绑定 QQ 收件人/);
     assert.ok(!dom.window.document.body.textContent.includes('模拟心率'));
     assert.ok(button('扫码接入'));
     const routingForm = dom.window.document.querySelector('form[aria-label="QQ 会话设置"]');
@@ -273,8 +312,42 @@ test('settings navigation mounts a live state page with refresh, error feedback 
     ]);
     assert.match(dom.window.document.querySelector('[aria-label="QQ 主动推送"]').textContent,/在 QQ 私聊创建定时任务/);
     assert.equal(button('加载定时任务'),undefined);
+    accounts = [{accountId:'primary',label:'原机器人',appId:'123',mode:'official',connection:'connected',
+      role:{name:characterName,gender:'female',state:{mood:0,energy:81,trust:0,bpm:73}},
+      allowedUsers:['visitor'],pairedOpenId:'visitor',images:imageConfig,voice:{...voiceConfig,character:characterName}}];
+    await act(async () => { for (const update of timers) await update(); });
+    await act(async () => button('添加机器人').click());
+    const selector = () => dom.window.document.querySelector('[aria-label="机器人管理"] select');
+    assert.equal(selector().value,'second');
+    await act(async () => button('扫码接入').click());
+    assert.deepEqual(actions.at(-1),{action:'scan',accountId:'second'});
+    await act(async () => button('生图').click());
+    assert.ok([...dom.window.document.querySelectorAll('input')].some(input=>input.value === 'second-image'));
+    await act(async () => {selector().value='primary';selector().dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+    assert.ok(![...dom.window.document.querySelectorAll('input')].some(input=>input.value === 'second-image'));
     await act(async () => button('角色状态').click());
     assert.equal(dom.window.document.querySelector('form'), null);
+    await act(async () => {selector().value='second';selector().dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+    assert.equal(dom.window.document.querySelector('.ac-profile-name h3').textContent,'小杉');
+    await act(async () => button('改名').click());
+    const otherName = dom.window.document.querySelector('.ac-profile-name input');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value').set.call(otherName,'小岚');
+      otherName.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+    });
+    await act(async () => button('保存名字').click());
+    assert.equal(dom.window.document.querySelector('.ac-profile-name h3').textContent,'小岚');
+    assert.equal(accounts[0].role.name,'小葵');
+    await act(async () => button('调整模拟状态').click());
+    const stateForm = dom.window.document.querySelector('form[aria-label="调整模拟状态"]');
+    const trust = stateForm.querySelectorAll('input')[2];
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value').set.call(trust,'45');
+      trust.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+    });
+    await act(async () => button('保存状态').click());
+    assert.equal(accounts[0].role.state.trust,0);
+    assert.equal(accounts[1].role.state.trust,45);
     fail = true;
     await act(async () => { for (const update of timers) await update(); });
     assert.match(dom.window.document.querySelector('[role="alert"]').textContent, /无法读取/);

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { createdScheduleIds } from './qq-schedule.js';
+import { createdScheduleIds, historicalQQSchedules, isHarnessContext } from './qq-schedule.js';
 
 // Only fixed diagnostic text may cross the host boundary into QQ settings.
 export class QQSessionError extends Error {}
@@ -57,7 +57,7 @@ async function runTurn(ctx, agent, handle, messages, signal, route, presets, bin
       text:'这是 QQ 私聊。只有用户明确要求创建定时任务时，调用 DSH 原生 schedule_create。任务正文写清到时要实际执行并输出的内容，优先使用独立的复用会话 new_once。创建成功后，插件会自动把每次结果主动发到发起请求的 QQ 私聊。回复用户时说明任务时间和时区；时间、时区或地点不明确时先询问。'}));
     remove.push(agent.ctx.on('agent/inbox/claimed', ({message, turn: claimedTurn}) => {
       if (message.id === id) turn = claimedTurn;
-      else otherTurns.add(claimedTurn);
+      else if (!isHarnessContext(message.source)) otherTurns.add(claimedTurn);
     }));
     remove.push(ctx.on('session/event', (session, event) => {
       if (session.id === agent.session.id && event.type === 'turn/end' && event.data.turn === turn) {
@@ -128,22 +128,53 @@ export function createHarnessRouting(ctx, config) {
     }
     return {workspaceId: workspace?.id ?? '', model: model ? {provider: model.provider, model: model.model} : null, preset};
   }
+  async function resolveConversation(route, appId, sender) {
+    const workspace = route.workspaceId ? ctx.workspaceRegistry.get(route.workspaceId) : null;
+    if (route.workspaceId && !workspace) throw new QQSessionError('所选工作区已移除，请重新选择工作区。');
+    const cwd = workspace?.path ?? join(config.dataDir, 'qq-workspace');
+    const {provider, model} = route.model ?? ctx.agentDefaultModel.currentSelection();
+    if (!provider || !model) throw new QQSessionError('DSH 尚未配置默认模型。');
+    const presets = ctx.get('agentPresets');
+    if (route.preset && !presets) throw new QQSessionError('DSH 智能体预设服务不可用。');
+    const preset = (await presets?.resolve(route.preset || undefined))?.id;
+    if (route.preset && !preset) throw new QQSessionError('所选智能体预设已不可用，请重新选择预设。');
+    const key = JSON.stringify([config.dataDir, appId, sender, workspace?.id, cwd, provider, model, preset]);
+    const sessionId = 'qq-companion-' + createHash('sha256').update(key).digest('hex');
+    return {workspace, cwd, provider, model, presets, preset, sessionId};
+  }
+
+  async function recoverScheduleRoutes(route, appId, senders, tasks) {
+    const recovered = new Map();
+    for (const sender of senders) {
+      const {sessionId} = await resolveConversation(route, appId, sender);
+      // Older catalog entries may omit the involved sessions. Only the original
+      // private turn and successful native creation can establish ownership.
+      const candidates = tasks.filter(task => !task.involvedSessionIds?.length || task.involvedSessionIds.includes(sessionId));
+      if (!candidates.length) continue;
+      const live = ctx.agents.get(sessionId)?.session;
+      let events;
+      if (live) events = live.snapshotEvents(live.inheritedEventCount ?? 0);
+      else {
+        const stored = await ctx.sessionPersistence.stat?.(sessionId);
+        if (ctx.sessionPersistence.stat && !stored) continue;
+        const handle = await ctx.sessionPersistence.open(sessionId, 'read');
+        try { ({events} = await handle.read(handle.inheritedEventCount ?? 0)); }
+        finally { await handle.close(); }
+      }
+      const verified = historicalQQSchedules(events);
+      for (const {id} of candidates) {
+        if (verified.has(id)) recovered.set(id, recovered.has(id) ? null : sender);
+      }
+    }
+    return recovered;
+  }
+
   function conversation(route, appId, sender, botSignal, bindSchedule) {
     return {async complete(messages, engineSignal) {
       const signal = AbortSignal.any([engineSignal, botSignal, AbortSignal.timeout(180_000)]);
       signal.throwIfAborted();
-      const workspace = route.workspaceId ? ctx.workspaceRegistry.get(route.workspaceId) : null;
-      if (route.workspaceId && !workspace) throw new QQSessionError('所选工作区已移除，请重新选择工作区。');
-      const cwd = workspace?.path ?? join(config.dataDir, 'qq-workspace');
+      const {workspace, cwd, provider, model, presets, preset, sessionId} = await resolveConversation(route, appId, sender);
       if (!workspace) await mkdir(cwd, {recursive: true});
-      const {provider, model} = route.model ?? ctx.agentDefaultModel.currentSelection();
-      if (!provider || !model) throw new QQSessionError('DSH 尚未配置默认模型。');
-      const presets = ctx.get('agentPresets');
-      if (route.preset && !presets) throw new QQSessionError('DSH 智能体预设服务不可用。');
-      const preset = (await presets?.resolve(route.preset || undefined))?.id;
-      if (route.preset && !preset) throw new QQSessionError('所选智能体预设已不可用，请重新选择预设。');
-      const key = JSON.stringify([config.dataDir, appId, sender, workspace?.id, cwd, provider, model, preset]);
-      const sessionId = 'qq-companion-' + createHash('sha256').update(key).digest('hex');
       const options = {signal, agentOptions: {provider, model}, async setup(scoped) {
         if (preset) await presets.mount(scoped, preset);
       }};
@@ -179,5 +210,5 @@ export function createHarnessRouting(ctx, config) {
       }
     }};
   }
-  return {catalog, select, conversation};
+  return {catalog, select, conversation, recoverScheduleRoutes};
 }
