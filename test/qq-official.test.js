@@ -63,7 +63,6 @@ test('recover the observed weather route without a schedule catalog and retain t
 
 test('an unbound legacy QQ task recovers its private recipient before the first push', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'qq-old-task-'));
-  t.after(() => rm(dir, {recursive:true, force:true}));
   const route = {model:{provider:'mock',model:'test'}};
   const config = {dataDir:dir, qq:{mode:'official',enabled:true,appId:'1234',harness:route,allowedUsers:['alice','bob']}};
   const sourceId = 'qq-companion-' + createHash('sha256').update(JSON.stringify(
@@ -102,7 +101,11 @@ test('an unbound legacy QQ task recovers its private recipient before the first 
   const sent = [];
   const engine = {harnessRouting:routing};
   const manager = createQQSettings(config,engine,()=>({sendProactive:async (...args)=>sent.push(args),close(){}}));
-  t.after(()=>manager.close());
+  t.after(async () => {
+    // The send callback can finish before the last push history write.
+    await manager.close();
+    await rm(dir, {recursive:true, force:true});
+  });
   manager.deliverScheduleReply(['schedule-desktop','schedule-own'],'private mixed result');
   manager.deliverScheduleReply(['schedule-mixed'],'private desktop steering');
   manager.deliverScheduleReply(['schedule-memory'],'historical ownership not confirmed');
