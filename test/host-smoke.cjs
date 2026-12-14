@@ -1,5 +1,4 @@
-// Explicit opt-in: uses installed Electron/ASAR SDK, not the running desktop.
-// Run with ELECTRON_RUN_AS_NODE=1 and DSH_SDK_ROOT set, see README.
+// Opt-in: set DSH_SDK_ROOT to the isolated npm or Electron SDK (see README).
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -12,7 +11,10 @@ async function main() {
   const toolsModule = require(path.join(root,'dsh-tools'));
   const ToolsService = toolsModule.ToolsService ?? toolsModule.ToolRuntime;
   const {Loader} = require(path.join(root,'cordis-plugin-loader'));
-  const {SessionStore} = require(path.join(root,'dsh-session'));
+  const sessions = require(path.join(root,'dsh-session'));
+  const SessionStore = sessions.SessionStore ?? require(path.join(root,'dsh-session-store')).SessionStore;
+  const connection = require(path.join(root,'dsh-client-connection'));
+  const modern = !connection.HostConnectionService?.prototype.requestRejection;
   const {ScheduleRuntime} = require(path.join(root,'dsh-schedule','lib','types','runtime.js'));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'companion-host-'));
   const configPath = path.join(dir,'config.json');
@@ -33,9 +35,21 @@ async function main() {
       statusRoute = route;
       return () => {statusRoute = null;};
     }});
-    ctx.provide('connection', {requestRejection: () => undefined, admit:()=>({peer:{principal:{kind:'owner'}}})});
+    if (modern) await ctx.plugin(connection).await();
+    else ctx.provide('connection', {requestRejection: () => undefined, admit:()=>({peer:{principal:{kind:'owner'}}})});
     await ctx.plugin(ToolsService).await();
+    if (ctx.tools.setRoot) await ctx.plugin(require(path.join(root,'dsh-tool-registry-native'))).await();
     await ctx.plugin(SessionStore).await();
+    function createSession() {
+      if (ctx.sessions.create) return ctx.sessions.create();
+      const {ArraySessionData} = require(path.join(root,'dsh-session-data'));
+      const header = sessions.buildSessionHeader(crypto.randomUUID(), {cwd:dir});
+      const data = new ArraySessionData({header,events:[],inheritedEventCount:0});
+      const session = ctx.sessions.prepare(data,{mode:'create'});
+      ctx.sessions.enter(session);
+      ctx.sessions.announce(session);
+      return session;
+    }
     const plugin = Loader.prototype.unwrapExports(require('../src/plugin.js'));
     const fiber = ctx.plugin(plugin,{configPath});
     await fiber.await();
@@ -43,14 +57,37 @@ async function main() {
     if (ctx.tools.definitions) assert.equal([...ctx.tools.definitions()].length,names.length);
     else for (const name of names) assert.ok(ctx.tools.get(name), name);
     assert.equal(fs.readFileSync(path.join(dir,'engine.lock'),'utf8'),String(process.pid));
-    assert.equal(statusRoute.path, '/api/ai-companion/status');
-    let status;
-    statusRoute.handler({method: 'GET'}, {
-      writeHead(code) {assert.equal(code, 200);},
-      end(body) {status = JSON.parse(body);}
-    });
+    const routePath = '/api/ai-companion/status';
+    const fetchRoute = (kind, url = routePath, init) => ctx.connection.createSharedFetchHandler('/api')
+      .fetch(new Request('http://localhost'+url, init),{principal:{kind}});
+    async function readStatus() {
+      if (modern) {
+        const result = await fetchRoute('owner');
+        assert.equal(result.status,200);
+        return result.json();
+      }
+      assert.equal(statusRoute.path,routePath);
+      let value;
+      await statusRoute.handler({method:'GET'}, {
+        writeHead(code) {assert.equal(code,200);}, end(body) {value=JSON.parse(body);}
+      });
+      return value;
+    }
+    let status = await readStatus();
     assert.equal(status.name, config.character.name);
     assert.ok(status.state.bpm > 0);
+    if (modern) {
+      assert.equal((await fetchRoute('guest')).status,403);
+      const update = {method:'POST',headers:{'content-type':'application/json'},body:'{"name":"小岚"}'};
+      const url = '/api/ai-companion/name';
+      assert.equal((await fetchRoute('guest',url,update)).status,403);
+      assert.equal((await readStatus()).name,config.character.name);
+      assert.equal((await fetchRoute('owner',url,update)).status,200);
+      assert.equal((await readStatus()).name,'小岚');
+      const image = await fetchRoute('owner','/api/ai-companion/character.webp');
+      assert.equal(image.headers.get('content-type'),'image/webp');
+      assert.ok((await image.arrayBuffer()).byteLength > 0);
+    }
     const {createdScheduleIds,observeScheduleReplies} = require('../src/qq-schedule.js');
     const {createQQSettings} = require('../src/qq-settings.js');
     const pushes = [];
@@ -60,7 +97,7 @@ async function main() {
       () => ({sendProactive: async (id,text) => pushes.push([id,text]), status:()=>({}), close() {}}),undefined,
       {'1234':{'schedule-weather':'alice'}});
     await ctx.plugin(child => observeScheduleReplies(child, qq)).await();
-    const session = ctx.sessions.create();
+    const session = createSession();
     const clock = require(path.join(root,'dsh-time-context'));
     let preStep;
     // Use the installed clock plugin to produce the very same user-role snapshot
@@ -101,11 +138,11 @@ async function main() {
       }
       assert.equal(task.status,'ended');
       assert.deepEqual(pushes,[['alice','今天晴。']],qq.status().lastPush?.status);
-      statusRoute.handler({method:'GET'}, {writeHead(){},end(body){status=JSON.parse(body);}});
+      status = await readStatus();
       assert.equal(status.qq.scheduleAvailable,false);
       assert.match(status.qq.lastPush.status,/QQ 机器人未启用/);
       await qq.update({action:'desktopRecipient',appId:'1234',openId:'alice'});
-      const desktop = ctx.sessions.create();
+      const desktop = createSession();
       desktop.append('turn/start',{turn:1});
       desktop.append('user/message',{id:'desktop-input',role:'user',source:{kind:'user',rpcId:'req-1'},
         content:[{type:'text',text:'请整理结果。'}]},{surfaceOp:'append'});
@@ -135,12 +172,19 @@ async function main() {
     fiber.dispose();
     await fiber.await();
     assert.equal(fs.existsSync(path.join(dir,'engine.lock')),false);
-    assert.equal(statusRoute, null);
-    return {ok:true, sdk:root, checks:['recover dead legacy PID','Loader default entry activation','real ToolsService registration','settings route and disposal','dispose releases lock','real DSH timer and Session emitted one proactive delivery','desktop owner completion emitted one proactive delivery']};
+    if (modern) assert.equal((await fetchRoute('owner')).status,404);
+    else assert.equal(statusRoute, null);
+    return {ok:true, sdk:root, checks:[
+      'recover dead legacy PID','Loader default entry activation','real ToolsService registration',
+      modern ? 'owner Fetch read/write, guest denial, portrait and disposal' : 'legacy settings route and disposal',
+      'dispose releases lock','real DSH timer and Session emitted one proactive delivery',
+      'desktop owner completion emitted one proactive delivery'
+    ]};
   } finally { ctx.fiber.dispose(); await ctx.fiber.await(); await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}).catch(()=>{}); }
 }
 main().then(result=>{
   if (process.env.COMPANION_SMOKE_OUTPUT) fs.writeFileSync(process.env.COMPANION_SMOKE_OUTPUT,JSON.stringify(result ?? {skipped:true},null,2));
+  else if (result) console.log(result);
 }).catch(error=>{
   const result={ok:false,error:error.stack};
   if (process.env.COMPANION_SMOKE_OUTPUT) fs.writeFileSync(process.env.COMPANION_SMOKE_OUTPUT,JSON.stringify(result,null,2));

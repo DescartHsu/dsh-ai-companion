@@ -8,30 +8,31 @@ import React, {act} from 'react';
 import { registerSettings } from '../src/settings.js';
 import metadata from '../package.json' with {type:'json'};
 
-test('settings status enforces host access and returns only name and simulated state', () => {
+function host(services) {
+  return {...services, inject(dependencies, apply) {
+    if (dependencies.every(name => this[name])) return apply(this);
+  }};
+}
+
+test('settings status enforces host access and returns only name and simulated state', async () => {
   let route;
   let reject;
   let released = false;
   const state = {mood: 0, energy: 81.3, trust: 0, bpm: 73, lastTick: 1};
-  const ctx = {
-    inject(dependencies, callback) {
-      assert.deepEqual(dependencies, ['webServer', 'connection']);
-      callback({
-        effect: callback => { this.dispose = callback(); },
-        connection: {requestRejection: () => reject},
-        webServer: {register(value) {route = value; return () => { released = true; };}}
-      });
-    }
-  };
+  const ctx = host({
+    effect: callback => { ctx.dispose = callback(); },
+    connection: {requestRejection: () => reject},
+    webServer: {register(value) {route = value; return () => { released = true; };}}
+  });
   registerSettings(ctx, {characterName:'澜', gender:'female', snapshot: () => state});
   const response = {writeHead(code) {this.status = code;}, end(body) {this.body = JSON.parse(body);}};
   reject = 401;
-  route.handler({method: 'GET'}, response);
+  await route.handler({method: 'GET'}, response);
   assert.equal(response.status, 401);
   reject = undefined;
-  route.handler({method: 'POST'}, response);
+  await route.handler({method: 'POST'}, response);
   assert.equal(response.status, 405);
-  route.handler({method: 'GET'}, response);
+  await route.handler({method: 'GET'}, response);
   assert.equal(response.status, 200);
   assert.deepEqual(response.body, {version:metadata.version, name:'澜', gender:'female', canEditGender:false, canEditName:false, state});
   ctx.dispose();
@@ -42,10 +43,10 @@ test('desktop QQ settings accept only owner JSON actions and hide pairing detail
   const routes = new Map();
   const updates = [];
   let kind = 'guest';
-  registerSettings({inject(_deps, apply) {apply({
+  registerSettings(host({
     connection: {requestRejection: () => undefined, admit: () => ({peer: {principal: {kind}}})},
     effect: fn => fn(), webServer: {register: route => routes.set(route.path, route)}
-  });}}, {characterName:'澜', setCharacterName:async name => name, snapshot: () => ({}),
+  }), {characterName:'澜', setCharacterName:async name => name, snapshot: () => ({}),
     images:{status:()=>({hasKey:true}), update:async ()=>({hasKey:true})},
     voice:{status:()=>({mode:'follow'}), update:async (_input,character)=>({character}),
       preview:async()=>({audio:'data:audio/wav;base64,test'})}}, {
@@ -57,7 +58,7 @@ test('desktop QQ settings accept only owner JSON actions and hide pairing detail
     await routes.get(path).handler(req, res);
     return res.code;
   };
-  routes.get('/api/ai-companion/status').handler({method: 'GET'}, res);
+  await routes.get('/api/ai-companion/status').handler({method: 'GET'}, res);
   assert.equal(res.body.qq, undefined);
   assert.equal(res.body.images, undefined);
   assert.equal(res.body.voice, undefined);
@@ -80,6 +81,49 @@ test('desktop QQ settings accept only owner JSON actions and hide pairing detail
   assert.equal(await post('x'.repeat(9000)), 413);
   assert.equal(await post('{"action":"disconnect"}'), 200);
   assert.deepEqual(updates, [{action: 'disconnect'}]);
+});
+
+test('owner Fetch routes work without webServer or requestRejection and preserve per-bot updates', async () => {
+  const routes = new Map();
+  const updates = [];
+  registerSettings(host({connection:{fetch:{register(route) {routes.set(route.path,route);}}}}),
+    {snapshot:()=>({bpm:70})}, {status:()=>({accounts:[]}),update:input=>{updates.push(input);return {ok:true};}});
+  const request = (path, body, type = 'application/json') => {
+    const url = '/api/ai-companion/' + path;
+    const method = body === undefined ? 'GET' : 'POST';
+    const route = routes.get(url);
+    assert.deepEqual(route.methods,[method]);
+    return route.fetch(new Request('http://localhost'+url,{method, body, headers:{'content-type':type}}));
+  };
+  const result = await request('status');
+  assert.equal(result.headers.get('cache-control'),'no-store');
+  assert.deepEqual((await result.json()).qq,{accounts:[]});
+  for (const image of ['character.webp','character-male.webp']) {
+    const response = await request(image);
+    assert.equal(response.headers.get('content-type'),'image/webp');
+    assert.equal(Buffer.from(await response.arrayBuffer()).toString('ascii',8,12),'WEBP');
+  }
+  assert.equal((await request('qq','{}','text/plain')).status,415);
+  assert.equal((await request('qq','invalid')).status,400);
+  assert.equal((await request('qq','界'.repeat(3000))).status,413);
+  const input = {action:'disconnect',accountId:'second'};
+  assert.deepEqual(await (await request('qq',JSON.stringify(input))).json(),{ok:true});
+  assert.deepEqual(updates,[input]);
+});
+
+test('webServer fallback requires an authenticated peer when both connection APIs are absent', async () => {
+  const routes = new Map();
+  registerSettings(host({connection:{}, effect:fn=>fn(),webServer:{register:r=>routes.set(r.path,r)}}),
+    {snapshot:()=>({})},{status:()=>({pairingCode:'private'})});
+  const route = routes.get('/api/ai-companion/status');
+  assert.equal(route.auth,'required');
+  const res = {writeHead(code){this.code=code;},end(body){this.body=JSON.parse(body);}};
+  await route.handler({method:'GET'},res);
+  assert.equal(res.code,403);
+  await route.handler({method:'GET'},res,{principal:{kind:'guest'}});
+  assert.equal(res.body.qq,undefined);
+  await route.handler({method:'GET'},res,{principal:{kind:'owner'}});
+  assert.equal(res.body.qq.pairingCode,'private');
 });
 
 test('settings navigation mounts a live state page with refresh, error feedback and cleanup', async () => {

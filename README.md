@@ -2,11 +2,12 @@
 
 原生 Cordis 插件 + 共用角色引擎。原创实现，仅参考 Constellation 的本地持久记忆、连续角色状态方向，没有复制其代码、提示词或素材。角色心跳与情绪都是数值模拟。
 
-## 验证状态（2026-11-13）
+## DSH 兼容性（0.1.32）
 
-- 0.1.4 开发版在官方 `0.2.1-rc.5` 工具服务、Cordis 4.0.5 和 Loader 1.0.6 上验证了五个工具的注册、状态读取和卸载。系统提示与桌面 HTTP 服务使用测试替身。接口可对照 [上游工具插件源码](https://github.com/deepseek-ai/deepseek-harness/blob/b830ec950faba0a46dda564be3e2d854afed94f1/packages/todo/tool-todo/src/index.ts)。
+- 修复 DSH 0.3.0-rc.1 移除 `requestRejection()` 后无法加载设置和角色图像的问题。插件按宿主提供的接口选择路由，使用新版 DSH 的主人专用 Fetch 通道，保留旧版已授权访客的只读视图。
+- 在 DSH 0.2.2-rc.5 和 0.3.0-rc.1 的隔离组件中验证了加载、工具注册、角色状态读取、任务推送和卸载。QQ 收件使用模拟通道。未在目标桌面和真实手机上复测。
+
 - Node 自动化测试覆盖模型协议、HTTP 服务、QQ 鉴权及去重、用户隔离、持久化恢复、并发和生命周期。
-- **尚未验证**：干净的 DSH 0.2.1 安装、运行中桌面插件管理界面、真实模型网络请求、真实 QQ Bot 收发。未修改或重启现有 DSH 桌面。
 - 不接管 DSH 默认对话，不假设内部模型/界面 API。DSH 通过 `companion_chat`、`companion_state` 调用角色。
 
 ## 已实现
@@ -48,11 +49,11 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ## 安装为 DSH 原生插件
 
-体验本文的 0.1.31 开发版，请在源码目录中执行下方命令。已有压缩包时，在压缩包所在目录直接执行第二行。同一 dataDir 同时只能启动一个实例，切换到桌面前请先停止独立运行实例。完整安装流程仍需在目标 0.2.1 桌面验证。
+在源码目录中执行下方命令。已有压缩包时，在压缩包所在目录直接执行第二行。升级时保留原有配置和数据目录。同一 dataDir 同时只能启动一个实例，切换到桌面前请先停止独立运行实例。
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add (Resolve-Path ".\dsh-ai-companion-0.1.31.tgz").Path
+dsh plugin --profile desktop add (Resolve-Path ".\dsh-ai-companion-0.1.32.tgz").Path
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
@@ -204,7 +205,16 @@ npm run test:package
 
 在源码仓库运行以上命令。QQ 官方通道测试使用真实 SDK 与本机模拟网关，覆盖私聊回复、白名单和断线恢复。`test:package` 会创建真实的 npm 压缩包，在临时项目中安装并解析依赖，检查命令行入口、插件注册和卸载。GitHub Actions 在 Windows 和 Linux 上使用 Node.js 22、24 执行这些检查。发布前可用 `npm pack --dry-run` 检查文件清单。
 
-真实宿主隔离测试（本机路径，其他安装自行调整）：
+可在临时目录安装待验证的 DSH 版本，运行宿主兼容性测试。需要 Node.js 24。更换以下版本号即可测试其他宿主版本。
+
+```powershell
+$sdkDir = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+npm install --prefix $sdkDir --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@0.3.0-rc.1
+$env:DSH_SDK_ROOT = Join-Path $sdkDir 'node_modules\@deepseek-ai'
+node test/host-smoke.cjs
+```
+
+也可使用本机 Electron 内置组件，按实际安装路径调整下方命令。
 
 ```powershell
 $env:ELECTRON_RUN_AS_NODE='1'
