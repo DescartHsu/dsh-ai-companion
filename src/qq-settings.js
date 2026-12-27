@@ -19,6 +19,21 @@ export async function loadScheduleRoutes(dataDir) {
 
 export class QQInputError extends Error {}
 
+// Keep a report in one proactive message when possible. For longer reports
+// keep every character, prefer line boundaries, and never split a surrogate pair.
+function reportParts(text) {
+  const parts = [];
+  while (text.length > 4800) {
+    let cut = text.lastIndexOf('\n',4799) + 1;
+    if (cut < 2400) cut = 4800;
+    if (/[\uD800-\uDBFF]/.test(text[cut - 1])) cut--;
+    parts.push(text.slice(0,cut));
+    text = text.slice(cut);
+  }
+  parts.push(text);
+  return parts;
+}
+
 export async function loadPushHistory(dataDir) {
   try {
     const entries = JSON.parse(await readFile(join(dataDir,'qq-push-history.private.json'),'utf8'));
@@ -345,7 +360,22 @@ export function createQQSettings(config, engine,
     }
     return null;
   }
-  function enqueueReply(taskIds, text, desktopSession, desktopPrompt) {
+  function captureScheduleReply(taskIds, {desktopSession}) {
+    // Bind at the reminder, not at the final wake. An unbound desktop job
+    // must still pass recoverTarget's catalog checks at delivery time.
+    const bound = scheduleTarget(taskIds);
+    const desktop = !bound && bot && desktopSession && taskIds.every(id => !boundRecipient(id)) &&
+      qq.allowedUsers?.includes(qq.desktopRecipient);
+    const pin = {appId:qq.appId, openId:bound?.openId ?? (desktop ? qq.desktopRecipient : null), desktop:!!desktop};
+    return text => {
+      if (!pin.openId || closing || qq.appId !== pin.appId || !qq.allowedUsers?.includes(pin.openId)) {
+        noteScheduleStatus(taskIds, '原定时任务没有可用的授权收件人，汇总已留在桌面。', pin.appId);
+        return;
+      }
+      enqueueReply(taskIds,text,desktopSession,false,pin);
+    };
+  }
+  function enqueueReply(taskIds, text, desktopSession, desktopPrompt, pin) {
     const ordinary = taskIds.length === 0;
     const defaultRecipient = desktopSession && qq.allowedUsers?.includes(qq.desktopRecipient) ? qq.desktopRecipient : '';
     if (closing || (ordinary && (!bot || !defaultRecipient))) return;
@@ -361,8 +391,12 @@ export function createQQSettings(config, engine,
     pushQueue = pushQueue.then(async () => {
       if (closing || bot !== activeBot) return;
       const target = ordinary ? {appId, openId:defaultRecipient, taskIds, desktop:true}
-        : await recoverTarget(taskIds, activeBot, defaultRecipient);
+        : pin && !pin.desktop ? scheduleTarget(taskIds) : await recoverTarget(taskIds, activeBot, defaultRecipient);
       if (closing || bot !== activeBot) return;
+      if (pin && (target?.appId !== pin.appId || target?.openId !== pin.openId || !!target?.desktop !== pin.desktop)) {
+        record('原定时任务收件人或绑定已变化，汇总已留在桌面。');
+        return;
+      }
       if (!target || !targetStillValid(target)) {
         record(ordinary ? '桌面推送设置已更改，已跳过本次发送。' : '未找到唯一的已授权收件人。可在「检查已有任务」中核对绑定。');
         return;
@@ -372,16 +406,27 @@ export function createQQSettings(config, engine,
         return;
       }
       record('正在推送至 QQ');
-      const points = Array.from(text);
-      const content = points.length > 1400 ? points.slice(0,1400).join('') + '\n…完整结果请在 DSH 查看。' : text;
+      const parts = pin ? reportParts(text) : [text];
+      if (!pin && text.length > 1400) {
+        const points = Array.from(text);
+        if (points.length > 1400) parts[0] = points.slice(0,1400).join('') + '\n…完整结果请在 DSH 查看。';
+      }
+      let sent = 0;
       try {
-        await activeBot.sendProactive(target.openId, content);
-        record('QQ 接口已接受推送');
+        for (const content of parts) {
+          if (closing || bot !== activeBot || !targetStillValid(target)) {
+            record('推送条件已变化，已停止发送剩余内容。');
+            return;
+          }
+          await activeBot.sendProactive(target.openId, content);
+          sent++;
+        }
+        record('QQ 接口已接受推送' + (sent > 1 ? '（共 ' + sent + ' 段）' : ''));
       } catch (error) {
         const codes = [];
         if (Number.isInteger(error?.httpStatus)) codes.push('HTTP ' + error.httpStatus);
         if (Number.isInteger(error?.bizCode)) codes.push('QQ 错误码 ' + error.bizCode);
-        record('主动推送失败' + (codes.length ? '（' + codes.join('，') + '）' : '') +
+        record('主动推送失败' + (sent ? '，已发 ' + sent + '/' + parts.length + ' 段' : '') + (codes.length ? '（' + codes.join('，') + '）' : '') +
           '。请检查手机 QQ 是否允许该机器人主动发送。');
       }
     }).catch(() => {
@@ -392,6 +437,7 @@ export function createQQSettings(config, engine,
     status,
     ownsTask: id => Boolean(boundRecipient(id)),
     scheduleTarget,
+    captureScheduleReply,
     noteScheduleStatus,
     noteDesktopStatus(status) {
       if (bot && qq.desktopRecipient && qq.allowedUsers?.includes(qq.desktopRecipient)) {

@@ -102,10 +102,83 @@ function scheduleInput(content) {
 export function observeScheduleReplies(ctx, qq) {
   const turns = new WeakMap();
   const lastEnd = new WeakMap();
+  // Each occurrence owns only the direct children established in its parent
+  // Session. A schedule id alone cannot distinguish overlapping executions.
+  const pending = new WeakMap();
+  function forget(index, run) {
+    for (const id of run.waiting) index.delete(id);
+  }
+  function finishDelegation(session, turn, reason) {
+    const index = pending.get(session) ?? new Map();
+    const runs = new Set();
+    let unrelated = false;
+    for (const id of turn.reports.keys()) {
+      const run = index.get(id);
+      if (run) runs.add(run);
+      else if (!turn.children.has(id)) unrelated = true;
+    }
+    for (const id of turn.children) {
+      if (index.has(id)) {
+        runs.add(index.get(id));
+        unrelated = true;
+      }
+    }
+    if (!turn.taskIds.length && !runs.size) {
+      if (turn.reports.size) turn.otherSources.add('subagent');
+      return false;
+    }
+    // Consume the association even on a mixed or failed wake. A later
+    // activation of the same child must not receive the previous permission.
+    for (const run of runs) forget(index, run);
+    const [original] = runs;
+    const ids = original?.ids ?? turn.taskIds;
+    if (unrelated || runs.size > 1 || (original && turn.taskIds.length) ||
+        turn.desktopPrompt || turn.otherSources.size || turn.unknown ||
+        turn.notices.some(id => !ids.includes(id)) ||
+        session.header?.origin === 'subagent' || session.header?.delegationDepth > 0) {
+      const message = '子代理回报含其他输入或任务归属不明确，结果已留在桌面。';
+      for (const run of runs) qq.noteScheduleStatus?.(run.ids, message);
+      if (turn.taskIds.length) qq.noteScheduleStatus?.(turn.taskIds, message);
+      return true;
+    }
+    if (!['completed','max-tokens'].includes(reason)) {
+      qq.noteIncompleteSchedule(ids);
+      return true;
+    }
+    const run = original ?? {
+      ids, waiting: new Set(), started: Date.now(),
+      deliver: turn.deliver ?? (text => qq.deliverScheduleReply(ids, text, {desktopSession:turn.desktopSession, desktopPrompt:false}))
+    };
+    for (const id of turn.children) run.waiting.add(id);
+    for (const [id, settled] of turn.reports) if (settled) run.waiting.delete(id);
+    if (run.waiting.size) {
+      if (index.size + run.waiting.size > 256) {
+        qq.noteScheduleStatus?.(ids, '等待中的子代理过多，本次结果已留在桌面。');
+        return true;
+      }
+      for (const id of run.waiting) index.set(id,run);
+      pending.set(session,index);
+      qq.noteScheduleStatus?.(ids, '正在等待 ' + run.waiting.size + ' 个后台子代理完成，由主会话汇总后推送。');
+    } else if (turn.text) {
+      run.deliver(turn.text + (reason === 'max-tokens' ? '\n（已达到本轮输出上限）' : ''));
+    } else qq.noteIncompleteSchedule(ids);
+    return true;
+  }
   function observe(session, event) {
     const {type, data} = event;
+    if (Number.isSafeInteger(event.seq) && event.seq <= lastEnd.get(session)) return;
     if (type === 'turn/start') {
-      turns.set(session, {turn:data.turn, taskIds:[], notices:[], otherSources:new Set(), desktopPrompt:false, unknown:false, text:''});
+      const index = pending.get(session);
+      if (index) for (const run of new Set(index.values())) {
+        if (Date.now() - run.started < 6 * 60 * 60 * 1000) continue;
+        forget(index,run);
+        qq.noteScheduleStatus?.(run.ids,'等待子代理超过 6 小时，推送关联已过期。');
+      }
+      const desktopSession = typeof session.id === 'string' && !session.id.startsWith('qq-companion-') &&
+        !session.header?.parentSession?.startsWith('qq-companion-') && session.header?.origin !== 'subagent' &&
+        !(session.header?.delegationDepth > 0);
+      turns.set(session, {turn:data.turn, taskIds:[], notices:[], otherSources:new Set(), desktopPrompt:false,
+        desktopSession, children:new Set(), reports:new Map(), unknown:false, text:''});
       return;
     }
 
@@ -113,7 +186,7 @@ export function observeScheduleReplies(ctx, qq) {
     if (!turn) {
       // A restored desktop session may already be running when the plugin mounts.
       // Reconstruct only this turn, including every user input, before routing.
-      if (type !== 'turn/end' || !Number.isSafeInteger(event.seq) || lastEnd.get(session) === event.seq || !session.eventAt) return;
+      if (type !== 'turn/end' || !Number.isSafeInteger(event.seq) || !session.eventAt) return;
       for (let seq = event.seq - 1; seq >= (session.inheritedEventCount ?? 0); seq--) {
         const prior = session.eventAt(seq);
         if (!prior || prior.type === 'turn/end') return;
@@ -125,8 +198,20 @@ export function observeScheduleReplies(ctx, qq) {
       }
       return;
     }
-    if (type === 'user/message') {
+    if (type === 'subagent/catalog') {
+      if (!turn.taskIds.length && !turn.reports.size) return;
+      if (typeof data.childId === 'string' && data.childId && data.childId !== session.id) turn.children.add(data.childId);
+      else turn.unknown = true;
+    } else if (type === 'user/message') {
       if (isHarnessContext(data.source) || data.source?.kind === 'memory') return;
+      const {kind, form, senderSessionId} = data.source ?? {};
+      if (typeof senderSessionId === 'string' && senderSessionId &&
+          ((kind === 'subagent-settled' && form === 'notice') || (kind === 'agent-message' && form === 'relay'))) {
+        // A relay can carry progress. Only DSH's settlement closes a child.
+        turn.reports.set(senderSessionId, kind === 'subagent-settled' || turn.reports.get(senderSessionId) === true);
+        turn.text = '';
+        return;
+      }
       const input = data.source?.kind === 'schedule' && scheduleInput(data.content);
       // The final reply can combine multiple inputs. Every task in the turn
       // must be selected for this recipient, including members of a timed batch.
@@ -137,27 +222,26 @@ export function observeScheduleReplies(ctx, qq) {
         // companion's QQ adapter uses a separate session and a plain user source.
         turn.desktopPrompt = true;
       } else if (!input) {
-        const kind = data.source?.kind;
         turn.otherSources.add(typeof kind === 'string' && /^[a-z0-9_-]{1,48}$/i.test(kind) ? kind : 'unknown');
       }
       else if (input.notice) turn.notices.push(...input.ids);
       else {
         turn.taskIds.push(...input.ids);
+        turn.deliver = qq.captureScheduleReply?.([...turn.taskIds], {desktopSession:turn.desktopSession});
         qq.noteScheduleStatus?.(input.ids, 'DSH 已触发任务，正在等待本轮结果。');
       }
-    } else if (type === 'assistant/message' && data.turn === turn.turn && (turn.taskIds.length || turn.desktopPrompt)) {
+    } else if (type === 'assistant/message' && data.turn === turn.turn && (turn.taskIds.length || turn.desktopPrompt || turn.reports.size)) {
       turn.text = data.interrupted || data.message.content.some(block => block.type === 'tool-call')
         ? '' : data.message.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim();
     } else if (type === 'turn/end' && data.turn === turn.turn) {
       turns.delete(session);
       lastEnd.set(session,event.seq);
+      const {desktopSession} = turn;
+      if ((turn.children.size || turn.reports.size) && finishDelegation(session,turn,data.reason?.kind)) return;
       if (turn.unknown) {
         qq.noteScheduleStatus?.(turn.taskIds, 'DSH 定时消息格式未识别，结果已留在桌面。');
         return;
       }
-      const desktopSession = typeof session.id === 'string' && !session.id.startsWith('qq-companion-') &&
-        !session.header?.parentSession?.startsWith('qq-companion-') && session.header?.origin !== 'subagent' &&
-        !(session.header?.delegationDepth > 0);
       if (!turn.taskIds.length) {
         if (desktopSession && turn.desktopPrompt && data.reason?.kind === 'completed') {
           if (turn.otherSources.size || turn.notices.length) {

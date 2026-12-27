@@ -107,6 +107,10 @@ export async function openQQAccounts(config, engine, {start, scan} = {}) {
     deliverDesktopReply(text) { for (const {manager} of slots.values()) manager.deliverDesktopReply(text); },
     noteDesktopStatus(status) { for (const {manager} of slots.values()) manager.noteDesktopStatus(status); },
     deliverScheduleReply(ids,text,options) { for (const m of recipients(ids)) m.deliverScheduleReply(ids,text,options); },
+    captureScheduleReply(ids,options) {
+      const deliveries = recipients(ids).map(manager => manager.captureScheduleReply(ids,options));
+      return text => { for (const deliver of deliveries) deliver(text); };
+    },
     noteIncompleteSchedule(ids) { for (const m of recipients(ids)) m.noteIncompleteSchedule(ids); },
     noteScheduleStatus(ids,message) { for (const m of recipients(ids)) m.noteScheduleStatus(ids,message); },
     async close() {

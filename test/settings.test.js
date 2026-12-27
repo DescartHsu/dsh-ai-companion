@@ -210,6 +210,7 @@ test('settings navigation mounts a live state page with refresh, error feedback 
         name:characterName, version:metadata.version, canEditName:true, images:imageConfig, voice:{...voiceConfig,character:characterName}, state: {mood: 0, energy: 81.3, trust: 0, bpm: 73},
         qq: {mode: 'official', appId: '123', harnessAvailable:true, hasSecret: true, allowedUsers: ['visitor'], connection: 'connected',
           scheduleAvailable:false, desktopRecipient, accounts,
+          lastMessage:{receivedAt:Date.now(),status:'已发回 QQ',quoteStatus:'已匹配机器人答复'},
           pairingCode: 'test-code', pairedOpenId: 'visitor'}
       })};
     }
@@ -297,6 +298,7 @@ test('settings navigation mounts a live state page with refresh, error feedback 
     assert.ok(!text.includes('QQ Bot 接入'));
     assert.equal(dom.window.document.querySelector('form'), null);
     await act(async () => button('QQ Bot').click());
+    assert.match(dom.window.document.querySelector('[aria-label="私聊收发"]').textContent,/已匹配机器人答复 · 已发回 QQ/);
     const desktop = dom.window.document.querySelector('[aria-label="接管 DSH 消息"] select');
     assert.equal(desktop.value,'');
     for (const id of ['visitor','']) {

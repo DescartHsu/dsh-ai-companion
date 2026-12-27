@@ -282,7 +282,8 @@ window.__ModuleLoader__.load({
             qq.mode === 'official' && h('section', {className: 'ac-card', 'aria-label': '私聊收发'},
               h('header', {className: 'ac-section-head'}, h('h3', null, '私聊收发')),
               h('p', {role: 'status'}, qq.lastMessage
-                ? '最近私聊 · ' + new Date(qq.lastMessage.receivedAt).toLocaleTimeString() + ' · ' + qq.lastMessage.status
+                ? ['最近私聊', new Date(qq.lastMessage.receivedAt).toLocaleTimeString(), qq.lastMessage.quoteStatus,
+                    qq.lastMessage.status].filter(Boolean).join(' · ')
                 : '本次连接尚未收到私聊。'),
               h('p', {className: 'ac-hint'}, '用已授权的 QQ 私聊发送 /ping，机器人会直接回复「QQ 收发正常」。')),
             qq.gatewayError && h('p', {role: 'alert'}, qq.gatewayError),

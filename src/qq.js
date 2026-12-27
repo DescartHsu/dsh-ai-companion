@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { boundedBytes, downloadQQAudio, VoiceError } from './voice.js';
 import { QQImageConversations } from './qq-image-conversation.js';
+import { QQQuotes, missingQuote } from './qq-quotes.js';
 
 export function verifySignature(raw, signature, secret) {
   const expected = 'sha1=' + createHmac('sha1', secret).update(raw).digest('hex');
@@ -10,15 +11,19 @@ export function verifySignature(raw, signature, secret) {
 }
 export class OneBot {
   conversations = new QQImageConversations();
+  quotes = new QQQuotes();
   constructor(config, engine, request = fetch) { this.config = config; this.engine = engine; this.request = request; this.seen = new Map(); }
   async receive(event) {
     const c = this.config;
     if (event.post_type !== 'message' || event.message_type !== 'private' || event.user_id === event.self_id || !c.allowedUsers.map(String).includes(String(event.user_id))) return {ignored:true};
     if (!Number.isSafeInteger(event.user_id) || !Number.isSafeInteger(event.message_id) || !Number.isFinite(event.time) || Math.abs(Date.now()/1000-event.time) > 300) return {ignored:true};
     if (!Array.isArray(event.message)) return {ignored:true};
-    const record = event.message.length === 1 && event.message[0]?.type === 'record' ? event.message[0].data : null;
-    if (!record && event.message.some(s => s.type !== 'text')) return {ignored:true};
-    const text = event.message.map(s => s.data?.text ?? '').join('');
+    const reference = event.message[0]?.type === 'reply' ? event.message[0] : null;
+    const parts = reference ? event.message.slice(1) : event.message;
+    if (reference && parts[0]?.type === 'at' && String(parts[0].data?.qq) === String(event.self_id)) parts.shift();
+    const record = parts.length === 1 && parts[0]?.type === 'record' ? parts[0].data : null;
+    if (!record && parts.some(s => s?.type !== 'text')) return {ignored:true};
+    const text = parts.map(s => s.data?.text ?? '').join('');
     if (!record && (!text.trim() || text.length > 8000)) return {ignored:true};
     const key = `${event.self_id}:${event.user_id}:${event.message_id}`;
     if (this.seen.has(key)) return {duplicate:true};
@@ -28,25 +33,27 @@ export class OneBot {
     const id = String(event.user_id) === String(c.ownerQQ) ? this.engine.config.ownerId : `qq:${event.user_id}`;
     const peer = event.self_id + ':' + event.user_id;
     return this.conversations.run(peer, async () => {
+      const quote = reference && this.quotes.lookup(peer,reference.data?.id);
+      if (reference && !quote) return this.send(event.user_id, {type:'text', data:{text:missingQuote}},peer);
       let input = text;
       if (record) {
         try { input = await this.engine.voice.recognize(null, signal => this.loadRecord(record, signal), this.engine.abort.signal); }
         catch (error) {
           if (!(error instanceof VoiceError)) throw error;
-          return this.send(event.user_id, {type:'text', data:{text:error.message}});
+          return this.send(event.user_id, {type:'text', data:{text:error.message}},peer);
         }
       }
       const result = await this.conversations.reply(peer, input, this.engine, this.engine.abort.signal,
-        note => this.engine.chat(id, input, undefined, note));
+        note => this.engine.chat(id, input, undefined, note), undefined, quote);
       if (result.speak && this.engine.voice) {
         await this.engine.voice.deliver(this.engine, result.text, Boolean(record), this.engine.abort.signal,
-          value => this.send(event.user_id, {type:'text', data:{text:value}}),
-          buffer => this.send(event.user_id, {type:'record', data:{file:'base64://' + buffer.toString('base64')}}));
+          value => this.send(event.user_id, {type:'text', data:{text:value}},peer),
+          buffer => this.send(event.user_id, {type:'record', data:{file:'base64://' + buffer.toString('base64')}},peer,result.text));
         return {sent:true};
       }
       const segment = result.image ? {type:'image', data:{file:result.image.url ?? 'base64://' + result.image.buffer.toString('base64')}}
         : {type:'text', data:{text:result.text}};
-      return this.send(event.user_id, segment);
+      return this.send(event.user_id, segment, peer, result.prompt);
     });
   }
   async loadRecord(record, signal) {
@@ -73,7 +80,7 @@ export class OneBot {
     }
     throw new VoiceError('OneBot 没有返回可读取的语音。');
   }
-  async send(userId, segment) {
+  async send(userId, segment, peer, description) {
     const c = this.config;
     const r = await this.request(`${c.baseUrl.replace(/\/$/,'')}/send_private_msg`, {
       method:'POST', headers:{Authorization:`Bearer ${process.env[c.tokenEnv]}`, 'Content-Type':'application/json'},
@@ -82,6 +89,8 @@ export class OneBot {
     });
     if (!r.ok) throw new Error(`OneBot HTTP ${r.status}`);
     const result = await r.json(); if (result.status !== 'ok' || result.retcode !== 0) throw new Error('OneBot send rejected');
+    const kind = {text:'文字',record:'语音',image:'图片描述'}[segment.type];
+    this.quotes.remember(peer, {id:result.data?.message_id}, segment.data.text ?? description, kind);
     return {sent:true};
   }
 }

@@ -115,7 +115,9 @@ async function main() {
       content:[{type:'text',text:'测试用记忆上下文'}]};
     // The installed scheduler owns the clock, reminder framing and occurrence receipt.
     // The model response and the external QQ transport stay local to the smoke test.
+    let reminder;
     const agent = {session, whenIdle:async () => {}, followup(message) {
+      reminder = message;
       session.append('turn/start',{turn:1});
       session.append('user/message',message,{surfaceOp:'append'});
       session.append('user/message',clockMessage,{surfaceOp:'append'});
@@ -154,6 +156,30 @@ async function main() {
       const desktopDeadline = Date.now()+3000;
       while (pushes.length < 2 && Date.now()<desktopDeadline) await new Promise(resolve=>setTimeout(resolve,20));
       assert.deepEqual(pushes,[['alice','今天晴。'],['alice','整理完成。']]);
+      // Real DSH catalog entries and completion messages, with only the
+      // assistant responses and external transport simulated.
+      const subagent = path.join(root,'dsh-subagent','lib','types');
+      const {establishCatalogChild} = require(path.join(subagent,'catalog.js'));
+      const {createSettlementMessage,createAgentMessage} = require(path.join(subagent,'continuation-messages.js'));
+      const parent = createSession();
+      const done = id => createSettlementMessage(id,id,{stopReason:'completed',output:[{type:'text',text:'明细'}]});
+      function reportTurn(turn, inputs, text) {
+        parent.append('turn/start',{turn});
+        for (const input of inputs) parent.append('user/message',input,{surfaceOp:'append'});
+        if (turn === 19) for (const id of ['files','orders']) {
+          establishCatalogChild(parent,{id,createdAt:Date.now()},{mode:'spawn',label:id},id);
+        }
+        parent.append('assistant/message',{turn,step:1,message:{id:'result-'+turn,role:'assistant',
+          source:{provider:'test',model:'test'},content:[{type:'text',text}]},stream:[]},{surfaceOp:'append'});
+        parent.append('turn/end',{turn,reason:{kind:'completed'}});
+      }
+      reportTurn(19,[reminder],'巡检已启动');
+      reportTurn(20,[done('files'),createAgentMessage({id:'orders'},'orders',[{type:'text',text:'核对中'}])],'正在核对订单');
+      reportTurn(21,[done('orders'),memoryMessage],'每日文件巡检：文件和订单核对完成');
+      reportTurn(22,[done('orders')],'无关的后续回复');
+      const deadlineForReport = Date.now()+3000;
+      while (pushes.length < 3 && Date.now()<deadlineForReport) await new Promise(resolve=>setTimeout(resolve,20));
+      assert.deepEqual(pushes.slice(2),[['alice','每日文件巡检：文件和订单核对完成']],qq.status().lastPush?.status);
     } finally { await scheduler.dispose(); await qq.close(); }
     const offset = session.seq;
     const toolOutput = id => [{type:'text',text:JSON.stringify({id,status:'active'})}];
@@ -178,7 +204,7 @@ async function main() {
       'recover dead legacy PID','Loader default entry activation','real ToolsService registration',
       modern ? 'owner Fetch read/write, guest denial, portrait and disposal' : 'legacy settings route and disposal',
       'dispose releases lock','real DSH timer and Session emitted one proactive delivery',
-      'desktop owner completion emitted one proactive delivery'
+      'desktop owner completion emitted one proactive delivery','native child catalog and wake messages delivered only the final report'
     ]};
   } finally { ctx.fiber.dispose(); await ctx.fiber.await(); await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}).catch(()=>{}); }
 }

@@ -1,5 +1,6 @@
 import { generateQQImage, imagePrompt } from './image-generation.js';
 import { qqChatInstruction } from './qq-schedule.js';
+import { quoteContext } from './qq-quotes.js';
 
 const whereabouts = /^(?:(?:我|这|那|刚才|刚刚|上次|上一张|你说|说好|你画)(?:的)?)*(?:图|图片|照片|自拍|画)(?:呢|在哪里|在哪儿?|怎么还没发|没收到|没看到)$/u;
 const notReceived = /^(?:我)?(?:还)?(?:没收到|没看到)(?:图|图片|照片)$/u;
@@ -50,19 +51,23 @@ export class QQImageConversations {
       if (++count > 64 || bytes > 64 * 1024 * 1024 || Date.now() - value.time > 30 * 60_000) this.entries.delete(id);
     }
   }
-  async reply(key, text, engine, signal, chat, onGenerate = () => {}) {
+  async reply(key, text, engine, signal, chat, onGenerate = () => {}, quote = null) {
     signal.throwIfAborted();
-    const record = this.entries.get(key);
+    // A specific quote outranks the most recent, possibly unrelated drawing.
+    const record = quote ? null : this.entries.get(key);
     const last = record && Date.now() - record.time <= 30 * 60_000 ? record : null;
     const phrase = text.trim().replace(/[。！!？?～~\s]+$/u,'');
     const explicitlyResend = resend.test(phrase) || notReceived.test(phrase);
     const asking = whereabouts.test(phrase) || explicitlyResend;
     let prompt = imagePrompt(text, engine);
-    if (explicitlyResend && last?.image) return {image:last.image};
+    if (quote?.kind === '图片描述' && prompt === null && revision.test(phrase)) {
+      prompt = quote.text.slice(0,6000) + '\n本次调整：' + text;
+    }
+    if (explicitlyResend && last?.image) return {image:last.image, prompt:last.prompt};
     if (asking && last?.offer) {
       prompt = last.offer;
     } else if (asking && last?.prompt && !last.discussed) {
-      if (last.image) return {image:last.image};
+      if (last.image) return {image:last.image, prompt:last.prompt};
       prompt = last.prompt;
     } else if (prompt === null && last?.prompt && another.test(phrase)) {
       prompt = last.prompt;
@@ -77,16 +82,16 @@ export class QQImageConversations {
       if (asking) instruction += '\n用户正在追问图片。请从对话提取最近谈妥的画面并用 qq_image 返回；' +
         '若指的是最近一次生图，返回 {"qq_resend":true}。若没有明确主体，询问要画什么。';
       let reply;
-      try { ({reply} = await chat(instruction)); }
+      try { ({reply} = await chat(quoteContext(instruction,quote))); }
       catch (error) {
         signal.throwIfAborted();
-        if (asking && last?.image) return {image:last.image};
+        if (asking && last?.image) return {image:last.image, prompt:last.prompt};
         throw error;
       }
       const action = modelImageAction(reply);
       if (action?.prompt) prompt = imagePrompt(action.prompt, engine) ?? action.prompt;
       else if ((action?.resend || asking) && last?.prompt) {
-        if (last.image) return {image:last.image};
+        if (last.image) return {image:last.image, prompt:last.prompt};
         prompt = last.prompt;
       } else {
         const waiting = asking || Boolean(action?.resend);
@@ -98,6 +103,6 @@ export class QQImageConversations {
     onGenerate();
     const result = await generateQQImage(engine.images, prompt, signal);
     this.remember(key, {prompt, image:result.image, discussed:false, waiting:!prompt});
-    return result;
+    return {...result, prompt};
   }
 }

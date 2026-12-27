@@ -4,6 +4,7 @@ import { isVoiceAttachment } from '@tencent-connect/qqbot-nodejs/protocol';
 import { downloadQQAudio, VoiceError } from './voice.js';
 import { QQSessionError } from './qq-harness.js';
 import { QQImageConversations } from './qq-image-conversation.js';
+import { QQQuotes, missingQuote } from './qq-quotes.js';
 
 function replyProblem(error, harness) {
   if (error instanceof QQSessionError) return error.message;
@@ -28,6 +29,12 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
   const seen = new Map();
   const tasks = new Set();
   const conversations = new QQImageConversations();
+  const quotes = new QQQuotes();
+  async function sendText(target, text) {
+    const receipt = await bot.sendText(target, text);
+    quotes.remember(target.targetId, receipt, text);
+    return receipt;
+  }
   let connection = 'connecting';
   const newPairingCode = () => randomBytes(8).toString('hex');
   let pairingCode = newPairingCode();
@@ -80,12 +87,16 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
     async function respond() {
       let text;
       let image;
+      let imagePrompt;
       let speak = false;
       if (controller.signal.aborted) return;
       const target = {scope: 'c2c', targetId: senderId, msgId: messageId};
+      const quote = quotes.resolve(message);
+      if (quote) activity.quoteStatus = quote.missing ? '未取得引用原文'
+        : quote.fromBot ? '已匹配机器人答复' : '已读取 QQ 附带引文';
       if (!audio && content.trim().toLowerCase() === '/push-test') {
         try {
-          await bot.sendText({scope:'c2c', targetId:senderId}, '主动推送测试成功。这条消息通过 QQ 主动单聊接口发出。');
+          await sendText({scope:'c2c', targetId:senderId}, '主动推送测试成功。这条消息通过 QQ 主动单聊接口发出。');
           activity.status = 'QQ 接口已接受主动测试消息';
           return;
         } catch (error) {
@@ -97,6 +108,8 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
         }
       } else if (ping) {
         text = 'QQ 收发正常。';
+      } else if (quote?.missing) {
+        text = missingQuote;
       } else {
         const harness = config.harness;
         activity.status = harness ? '正在等待 DSH 回复' : '正在等待 AI伙伴回复';
@@ -116,8 +129,9 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
               llm = engine.harnessRouting.conversation(harness, config.appId, senderId, controller.signal, bind);
             }
             return engine.chat(identity, input, llm, instruction);
-          }, () => { activity.status = '正在生成图片'; });
+          }, () => { activity.status = '正在生成图片'; }, quote);
           image = result.image;
+          imagePrompt = result.prompt;
           text = result.text;
           speak = result.speak;
           if (result.failed) activity.error = text;
@@ -131,13 +145,18 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
       try {
         if (speak && engine.voice) {
           const result = await engine.voice.deliver(engine, text, Boolean(audio), controller.signal,
-            value => bot.sendText(target, value), buffer => bot.sendVoice(target, {buffer}));
+            value => sendText(target, value), async buffer => {
+              const receipt = await bot.sendVoice(target, {buffer});
+              quotes.remember(senderId, receipt, text, '语音');
+            });
           activity.error = result.fallback || (result.textFailed ? 'QQ 文字发送失败。' : null);
           activity.status = result.fallback ? '语音失败，已发回原文' : result.voice ? '语音已发回 QQ' : '已发回 QQ';
           return;
         }
-        if (image) await bot.sendImage(target, image);
-        else await bot.sendText(target, text);
+        if (image) {
+          const receipt = await bot.sendImage(target, image);
+          quotes.remember(senderId, receipt, imagePrompt, '图片描述');
+        } else await sendText(target, text);
         activity.status = image ? '图片已发回 QQ' : activity.error ? '已将失败提示发回 QQ' : '已发回 QQ';
       } catch (error) {
         const codes = [];
@@ -146,7 +165,7 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
         activity.status = '发回 QQ 失败';
         activity.error = [activity.error, 'QQ 消息发送失败' + (codes.length ? '（' + codes.join('，') + '）' : '') + '。'].filter(Boolean).join(' ');
         if (image && !controller.signal.aborted) {
-          await bot.sendText(target, '图片已生成，但未能确认 QQ 送达。请在「AI伙伴 → QQ Bot」查看发送状态。').catch(() => {});
+          await sendText(target, '图片已生成，但未能确认 QQ 送达。请在「AI伙伴 → QQ Bot」查看发送状态。').catch(() => {});
         }
       }
     }
@@ -165,7 +184,7 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
   return {
     sendProactive(openId, text) {
       controller.signal.throwIfAborted();
-      return bot.sendText({scope:'c2c', targetId:openId}, text);
+      return sendText({scope:'c2c', targetId:openId}, text);
     },
     status: () => ({mode: 'official', connection, lastMessage: lastMessage && {...lastMessage},
       lastError: lastMessage?.error || gatewayError, gatewayError, pairingCode, pairedOpenId}),

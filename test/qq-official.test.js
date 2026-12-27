@@ -17,6 +17,7 @@ import { loadConfig } from '../src/config.js';
 import { ImageGeneration, imagePrompt } from '../src/image-generation.js';
 import { VoiceSettings } from '../src/voice.js';
 import { observeScheduleReplies } from '../src/qq-schedule.js';
+import { QQQuotes, missingQuote } from '../src/qq-quotes.js';
 import { openQQAccounts } from '../src/qq-accounts.js';
 import { Companion } from '../src/engine.js';
 import { decode, getDuration, isSilk } from 'silk-wasm';
@@ -150,6 +151,139 @@ test('desktop forwarding sends catalogued desktop jobs once and preserves privat
   manager.deliverDesktopReply('普通桌面任务');
   await until(()=>sent.some(([,text])=>text === '普通桌面任务'));
   assert.deepEqual(sent,[['bob','原私聊'],['alice','桌面天气'],['alice','普通桌面任务']]);
+  const turn = scheduleSession(manager);
+  turn({tasks:['schedule-private'],children:['private']});
+  turn({reports:['private'],text:'不可转给桌面收件人'});
+  turn({tasks:['schedule-bound','schedule-weather'],children:['mixed']});
+  turn({reports:['mixed'],text:'不能混合两位收件人'});
+  turn({tasks:['schedule-weather'],children:['weather']});
+  turn({reports:['weather'],text:'桌面定时汇总'});
+  await until(()=>sent.some(([,text])=>text === '桌面定时汇总'));
+  assert.deepEqual(sent.slice(3),[['alice','桌面定时汇总']]);
+});
+
+function scheduleSession(qq, id='inspection') {
+  let observe;
+  observeScheduleReplies({on:(_,fn)=>{observe=fn;}},qq);
+  const events = [];
+  const session = {id,eventAt:seq=>events[seq]};
+  let turn = 18;
+  return ({tasks=[], children=[], reports=[], inputs=[], text='进度', reason='completed'}={}) => {
+    const emit = (type,data) => {
+      const event = {type,data,seq:events.length};
+      events.push(event);
+      observe(session,event);
+    };
+    const user = (source,content='') => emit('user/message',{source,content:[{type:'text',text:content}]});
+    emit('turn/start',{turn:++turn});
+    if (tasks.length) user({kind:'schedule'},'[SCHEDULE REMINDER BATCH]\nreminders_json: '+
+      JSON.stringify(tasks.map(schedule_id=>({schedule_id}))));
+    for (const senderSessionId of reports) user({kind:'subagent-settled',form:'notice',senderSessionId,stopReason:'completed'});
+    for (const source of inputs) user(source,'[SCHEDULE REMINDER]\nschedule_id_json: "schedule-a"');
+    for (const childId of children) emit('subagent/catalog',{childId,mode:'spawn',version:3});
+    emit('assistant/message',{turn,message:{content:[{type:'text',text}]}});
+    emit('turn/end',{turn,reason:{kind:reason}});
+    observe(session,events.at(-1));
+  };
+}
+
+test('overlapping reminders track only their own children, including new work on later wakes', () => {
+  const sent = [];
+  const qq = {deliverScheduleReply:(ids,text)=>sent.push([ids,text]),noteIncompleteSchedule:()=>{}};
+  const turn = scheduleSession(qq);
+  turn({tasks:['a','b'],children:['files','orders'],text:'巡检已启动'});
+  turn({tasks:['a','b'],children:['other']});
+  turn({reports:['orders'],children:['review']});
+  turn({reports:['files'],inputs:[{kind:'memory'}]});
+  turn({reports:['foreign'],text:'无关子代理'});
+  turn({inputs:[{kind:'user',rpcId:'desktop'}],text:'桌面工作'});
+  turn({inputs:[{kind:'agent-message',form:'relay',senderSessionId:'review'}]});
+  assert.deepEqual(sent,[]);
+  turn({reports:['other'],text:'第二次巡检'});
+  turn({reports:['review'],text:'第一次巡检'});
+  turn({reports:['review'],text:'重复通知'});
+  turn({tasks:['a'],text:'普通定时回复'});
+  assert.deepEqual(sent,[[['a','b'],'第二次巡检'],[['a','b'],'第一次巡检'],[['a'],'普通定时回复']]);
+});
+
+test('child ids are scoped to the parent and expire without rebinding old wakes', t => {
+  t.mock.timers.enable({apis:['Date'],now:1000});
+  let observe;
+  const sent = [];
+  observeScheduleReplies({on:(_,fn)=>{observe=fn;}},{deliverScheduleReply:(ids,text)=>sent.push([ids,text])});
+  const parent = {id:'one'};
+  const emit = (session,type,data) => observe(session,{type,data});
+  emit(parent,'turn/start',{turn:1});
+  emit(parent,'user/message',{source:{kind:'schedule'},content:[{type:'text',text:'[SCHEDULE REMINDER]\nschedule_id_json: "a"'}]});
+  emit(parent,'subagent/catalog',{childId:'files'});
+  emit(parent,'turn/end',{turn:1,reason:{kind:'completed'}});
+  function wake(session) {
+    emit(session,'turn/start',{turn:2});
+    emit(session,'user/message',{source:{kind:'subagent-settled',form:'notice',senderSessionId:'files'}});
+    emit(session,'assistant/message',{turn:2,message:{content:[{type:'text',text:'其他会话'}]}});
+    emit(session,'turn/end',{turn:2,reason:{kind:'completed'}});
+  }
+  wake({id:'two'});
+  t.mock.timers.tick(6 * 60 * 60 * 1000);
+  wake(parent);
+  assert.deepEqual(sent,[]);
+});
+
+test('mixed, cancelled, spoofed and cross-execution wakes cannot forward reports', () => {
+  const qq = {deliverScheduleReply:()=>assert.fail('private schedule'),deliverDesktopReply:()=>assert.fail('desktop'),
+    noteIncompleteSchedule:()=>{}};
+  for (const extra of [
+    {inputs:[{kind:'user',rpcId:'desktop'}]}, {inputs:[{kind:'user'}]}, {inputs:[{kind:'user-approval'}]},
+    {inputs:[{kind:'other'}]}, {tasks:['different']}, {reports:['x','unrelated']},
+    {reports:['x','y']}, {reason:'cancelled'}, {reason:'error'}, {text:''}
+  ]) {
+    const turn = scheduleSession(qq);
+    turn({tasks:['a'],children:['x']});
+    turn({tasks:['b'],children:['y']});
+    turn({reports:['x'],...extra});
+    turn({reports:['x'],text:'迟到的回报'});
+  }
+  const turn = scheduleSession(qq);
+  turn({tasks:['a'],children:['x']});
+  turn({inputs:[{kind:'subagent-settled',form:'other',senderSessionId:'x'}]});
+  turn({inputs:[{kind:'user'}]});
+  turn({reports:['another']});
+  turn({tasks:['b'],children:['z'],inputs:[{kind:'user-approval'}]});
+  turn({reports:['z']});
+});
+
+test('delayed reports keep their authorized target and never switch recipients or truncate details', async t => {
+  const dir = await mkdtemp(join(tmpdir(),'qq-child-task-'));
+  const sent = [];
+  const config = {dataDir:dir,qq:{mode:'official',enabled:true,appId:'42',allowedUsers:['alice','bob'],
+    desktopRecipient:'bob',schedulePush:{openId:'alice',taskIds:['a','b']}}};
+  const manager = createQQSettings(config,{scheduleCatalog:async()=>[{id:'a'},{id:'b'}]},
+    ()=>({status:()=>({}),sendProactive:async(id,text)=>sent.push([id,text]),close(){}}));
+  t.after(async()=>{await manager.close();await rm(dir,{recursive:true,force:true});});
+  const turn = scheduleSession(manager);
+  const tasks = ['a','b'];
+  turn({tasks,children:['files','orders']});
+  assert.match(manager.status().lastPush.status,/等待 2 个/);
+  turn({reports:['files']});
+  assert.match(manager.status().lastPush.status,/等待 1 个/);
+  const report = '《12 月 16 日每日文件巡检》\n'+'订单明细'.repeat(450);
+  turn({reports:['orders'],text:report});
+  await until(()=>manager.status().lastPush.status === 'QQ 接口已接受推送');
+  assert.deepEqual(sent,[['alice',report]]);
+  turn({tasks,children:['long']});
+  const long = '单'.repeat(4799)+'📦订单尾注';
+  turn({reports:['long'],text:long});
+  await until(()=>sent.length >= 3);
+  assert.deepEqual(sent.slice(1),[['alice','单'.repeat(4799)],['alice','📦订单尾注']]);
+  turn({tasks,children:['reassigned']});
+  await manager.update({action:'schedulePush',appId:'42',taskIds:tasks,openId:'bob'});
+  turn({reports:['reassigned'],text:'旧报告不能发给新收件人'});
+  await until(()=>manager.status().lastPush.status.includes('绑定已变化'));
+  turn({tasks,children:['revoked']});
+  await manager.update({action:'schedulePush',appId:'42',taskIds:[]});
+  turn({reports:['revoked'],text:'不能转给桌面接管账号'});
+  await until(()=>manager.status().lastPush.status.includes('绑定已变化'));
+  assert.equal(sent.length,3);
 });
 
 test('DSH change notices can share the reminder turn only for the same task', () => {
@@ -315,9 +449,26 @@ test('QR login rotates and cancels attempts, then saves only confirmed credentia
   assert.deepEqual(manager.status().allowedUsers, ['scanner']);
 });
 
+test('QQ quote lookup isolates private chats and expires cached text without guessing', t => {
+  t.mock.timers.enable({apis:['Date'],now:1000});
+  const quotes = new QQQuotes();
+  const message = {senderId:'a',refMsgIdx:'21',msgType:103};
+  quotes.remember('a',{message:{id:'voice1',ext_info:{ref_idx:'21'}}},'原语音','语音');
+  quotes.remember('b',{id:'id2',ext_info:{ref_idx:'21'}},'另一个人的答复');
+  assert.equal(quotes.resolve(message).text,'原语音');
+  assert.equal(quotes.resolve({...message,senderId:'b'}).text,'另一个人的答复');
+  assert.equal(quotes.resolve({...message,senderId:'c'}).missing,true);
+  assert.equal(quotes.resolve({senderId:'a',raw:{message_reference:{message_id:'voice1'}}}).kind,'语音');
+  assert.equal(quotes.resolve({senderId:'a',msgIdx:'21',content:'普通消息'}),null);
+  t.mock.timers.tick(24 * 60 * 60 * 1000);
+  assert.equal(quotes.resolve(message).missing,true);
+  assert.equal(quotes.resolve({...message,msgElements:[{attachments:[{asr_refer_text:'平台语音转写'}]}]}).text,'平台语音转写');
+});
+
 test('two official gateways isolate replies, permissions, routes, media and push bindings across restart', async t => {
   const dir = await mkdtemp(join(tmpdir(),'qq-multiple-'));
   const sockets = new Map(), turns = [], replies = [];
+  const requests = [], counters = new Map();
   const http = createServer(async (req,res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -330,7 +481,9 @@ test('two official gateways isolate replies, permissions, routes, media and push
     }
     if (req.url === '/gateway') return res.end(JSON.stringify({url:'ws://127.0.0.1:'+http.address().port+'/'+bot}));
     replies.push({bot,...JSON.parse(raw)});
-    res.end(JSON.stringify({id:'ok'}));
+    const index = (counters.get(bot) ?? 0) + 1;
+    counters.set(bot,index);
+    res.end(JSON.stringify({id:'id-'+index,ext_info:{ref_idx:String(index)}}));
   });
   const gateway = new WebSocketServer({server:http});
   gateway.on('connection',(ws,req)=>{
@@ -352,12 +505,14 @@ test('two official gateways isolate replies, permissions, routes, media and push
   await writeFile(join(dir,'qq-official.private.json'),JSON.stringify(legacy));
   const options = {dataDir:dir,ownerId:'owner',qq:await managedQQ(dir),character:{name:'澜',persona:'你是澜，热爱生活。'},heartbeatMs:60000};
   async function startEngine() {
-    const e = await new Companion(options,{complete:async ([prompt])=>{turns.push(prompt.content);return '默认回复';}}).start();
+    const e = await new Companion(options,{complete:async messages=>{
+      requests.push(messages); turns.push(messages[0].content); return '默认回复';
+    }}).start();
     e.images = await ImageGeneration.open(dir);
     e.voice = await VoiceSettings.open(dir);
     e.scheduleCatalog = async()=>[{id:'schedule-private'}];
     e.harnessRouting = {select:async args=>({model:args.model}),conversation:route=>({
-      complete:async ([prompt])=>{turns.push(prompt.content);return route.model.model;}
+      complete:async messages=>{requests.push(messages); turns.push(messages[0].content);return route.model.model;}
     })};
     return e;
   }
@@ -385,10 +540,10 @@ test('two official gateways isolate replies, permissions, routes, media and push
   await update({action:'selectScanned',appId:'202'});
   await until(()=>accounts.status().accounts.every(s=>s.connection === 'connected'));
   let seq = 1;
-  function inbound(appId,content) {
+  function inbound(appId,content,extra={}) {
     const id = String(++seq);
     sockets.get(appId).send(JSON.stringify({op:0,t:'C2C_MESSAGE_CREATE',s:seq,d:{author:{user_openid:'same'},
-      id,content,timestamp:new Date().toISOString()}}));
+      id,content,timestamp:new Date().toISOString(),...extra}}));
     return id;
   }
   inbound('202','你好');
@@ -421,6 +576,11 @@ test('two official gateways isolate replies, permissions, routes, media and push
   accounts.deliverDesktopReply('桌面完成');
   await until(()=>replies.length === 4);
   assert.deepEqual(replies.filter(r=>!r.msg_id).map(r=>[r.bot,r.content]).sort(),[['101','原任务'],['202','桌面完成']]);
+  const inspect = scheduleSession(accounts);
+  inspect({tasks:['schedule-private'],children:['files']});
+  inspect({reports:['files'],text:'仅推送到原机器人'});
+  await until(()=>replies.length >= 5);
+  assert.deepEqual(replies.slice(4).map(r=>[r.bot,r.content]),[['101','仅推送到原机器人']]);
   await accounts.close();
   await engine.stop();
   engine = await startEngine();
@@ -439,6 +599,40 @@ test('two official gateways isolate replies, permissions, routes, media and push
   assert.equal(accounts.status().images.enabled,false);
   assert.ok(!JSON.stringify(accounts.status()).includes('local-secret'));
   assert.ok(!JSON.stringify(accounts.status()).includes('local-image-key'));
+  // Both bot accounts deliberately return the same reference numbers.
+  async function ask(app, text, extra) {
+    const id = inbound(app,text,extra);
+    await until(()=>replies.some(r=>r.msg_id === id));
+    return replies.find(r=>r.msg_id === id).content;
+  }
+  const index = String(counters.get('101') + 1);
+  await ask('101','第一条');
+  const secondIndex = String(counters.get('202') + 1);
+  await ask('202','另一个机器人');
+  await ask('202','覆盖相同编号');
+  assert.equal(index,String(counters.get('202')));
+  const reportIndex = String(counters.get('101') + 1);
+  accounts.deliverScheduleReply(['schedule-private'],'巡检报告：订单 26 笔',{desktopSession:true});
+  await until(()=>String(counters.get('101')) === reportIndex);
+  await ask('101','为什么？',{message_type:103,msg_elements:[{msg_idx:index,content:'截断的值'}]});
+  assert.equal(accounts.status().lastMessage.quoteStatus,'已匹配机器人答复');
+  assert.match(requests.at(-1).at(-1).content,/默认回复.*\n【用户本次回复】\n为什么？/);
+  assert.doesNotMatch(requests.at(-1).at(-1).content,/截断的值|工作模型|巡检报告/);
+  await ask('202','第一条具体怎么做？',{message_scene:{ext:['msg_idx=99','ref_msg_idx='+secondIndex]}});
+  assert.match(requests.at(-1).at(-1).content,/工作模型/);
+  await ask('101','订单有哪些？',{message_scene:{ext:['ref_msg_idx='+reportIndex]}});
+  assert.match(requests.at(-1).at(-1).content,/巡检报告：订单 26 笔/);
+  assert.doesNotMatch(requests.at(-1)[0].content,/订单 26 笔/);
+  assert.doesNotMatch(JSON.stringify(engine.data.users),/订单 26 笔/);
+  await ask('101','解释一下',{message_type:103,msg_elements:[{msg_idx:'older',content:'/draw 这是旧消息'}]});
+  assert.equal(accounts.status().lastMessage.quoteStatus,'已读取 QQ 附带引文');
+  assert.match(requests.at(-1).at(-1).content,/\/draw 这是旧消息/);
+  const beforeMissing = requests.length;
+  assert.equal(await ask('101','哪一条？',{message_type:103,msg_elements:[{msg_idx:'unknown'}]}),missingQuote);
+  assert.equal(accounts.status().lastMessage.quoteStatus,'未取得引用原文');
+  assert.equal(requests.length,beforeMissing);
+  await ask('101','正常聊天');
+  assert.equal(requests.at(-1).at(-1).content,'正常聊天');
   await update({action:'disconnect'});
   assert.equal(second().mode,'disabled');
   const ping = inbound('101','/ping');
@@ -499,7 +693,8 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
       res.statusCode = 403;
       return res.end(JSON.stringify({code:123456, message:'private-send-detail'}));
     }
-    res.end(JSON.stringify({id: 'response-id'}));
+    const ref = 'reply-to-' + (replies.at(-1).body.msg_id ?? replies.length);
+    res.end(JSON.stringify({id: 'id-'+ref,ext_info:{ref_idx:ref}}));
   });
   const gateway = new WebSocketServer({server: http});
   const opcodes = [];
@@ -521,7 +716,9 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   const qq = {enabled: true, mode: 'official', appId: '1234', appSecretEnv: 'COMPANION_QQ_TEST_SECRET',
     ownerOpenId: 'owner-openid', allowedUsers: ['owner-openid', 'friend']};
   const turns = [];
-  const engine = {config: {ownerId: 'owner'}, async chat(id, text, adapter) {
+  const references = [];
+  const engine = {config: {ownerId: 'owner'}, async chat(id, text, adapter, note) {
+    if (note?.reference) references.push(JSON.parse(note.reference));
     turns.push({id, text});
     return {reply: adapter ? await adapter.complete() : '回信'};
   }};
@@ -842,6 +1039,17 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   assert.equal((await managedQQ(dir)).desktopRecipient,'visitor');
   await official.update({...desktopSetting,openId:''});
   desktopTurn(owner);
+  const beforeReport = replies.length;
+  const inspection = scheduleSession(official);
+  const report = '《12 月 16 日每日文件巡检》\n文件变更 3 项，核对订单 12 笔。';
+  inspection({tasks:pushConfig.taskIds,children:['files','orders'],text:'巡检已启动'});
+  inspection({reports:['files'],text:'文件已核对，等待订单'});
+  inspection({reports:['orders'],inputs:[{kind:'memory'}],text:report});
+  inspection({reports:['orders'],text:'重复的后续唤醒'});
+  await until(()=>official.status().lastPush?.status === 'QQ 接口已接受推送');
+  assert.deepEqual(replies.slice(beforeReport),[{
+    path:'/v2/users/visitor/messages',body:{content:report,msg_type:0}
+  }]);
   const beforePush = replies.length;
   completeScheduledTurn({kind:'user'});
   completeScheduledTurn({mixed:true});
@@ -884,8 +1092,17 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   dispatch('friend','failed-probe',{content:'/push-test'});
   await until(()=>replies.at(-1)?.body.msg_id === 'failed-probe');
   assert.match(replies.at(-1).body.content,/主动推送测试失败.*123456/);
-  await official.update({action: 'disconnect'});
   assert.equal(replies.length,beforePush+7);
+  engine.harnessRouting.conversation = () => ({complete:async () => '收到。'});
+  dispatch('visitor','quoted-image',{content:'这张是在哪拍的？',message_type:103,msg_elements:[{msg_idx:'reply-to-17'}]});
+  await until(()=>replies.at(-1).body.msg_id === 'quoted-image');
+  assert.equal(references.at(-1)?.类型,'图片描述');
+  assert.match(references.at(-1).内容,/雪山/);
+  dispatch('visitor','quoted-voice',{content:'刚才说了什么？',message_scene:{ext:['ref_msg_idx=reply-to-22']}});
+  await until(()=>replies.at(-1).body.msg_id === 'quoted-voice');
+  assert.equal(references.at(-1)?.类型,'语音');
+  assert.equal(references.at(-1).内容,'我听到了。');
+  await official.update({action: 'disconnect'});
   assert.equal(official.status().mode, 'disabled');
   assert.equal((await managedQQ(dir)).enabled, false);
   assert.equal((await loadConfig(configFile)).qq.enabled, false);

@@ -208,6 +208,34 @@ test('OneBot signature, allowlist, shared owner identity, literal text and dedup
   assert.deepEqual(await q.receive({...event,message_type:'group'}),{ignored:true});
   assert.deepEqual(await q.receive(event),{sent:true});assert.deepEqual(await q.receive(event),{duplicate:true}); assert.equal(sends,1);assert.equal(engine.user('owner').history.length,2);
 });
+test('OneBot private replies use the referenced bot message and isolate the sender',async t=>{
+  const calls = [], outgoing = [];
+  const {engine} = await fixture(t,{complete:async messages=>{
+    calls.push(messages);
+    return '机器人答复第'+calls.length+'条';
+  }});
+  const bot = new OneBot({baseUrl:'http://localhost',allowedUsers:['123','456'],ownerQQ:'123'},engine,async (_url,opts)=>{
+    outgoing.push(JSON.parse(opts.body));
+    return Response.json({status:'ok',retcode:0,data:{message_id:outgoing.length}});
+  });
+  const send = (user_id, text, ref) => bot.receive({
+    post_type:'message',message_type:'private',self_id:999,user_id,time:Date.now()/1000,message_id:100+outgoing.length,
+    message:[...(ref ? [{type:'reply',data:{id:ref}},{type:'at',data:{qq:'999'}}] : []),{type:'text',data:{text}}]
+  });
+  await send(123,'甲');
+  await send(123,'乙');
+  await send(123,'这个怎么做？','1');
+  const question = calls.at(-1).at(-1);
+  assert.equal(question.role,'user');
+  assert.match(question.content,/机器人答复第1条/);
+  assert.match(question.content,/这个怎么做？/);
+  assert.doesNotMatch(question.content,/答复第2条/);
+  assert.equal(engine.user('owner').history.at(-2).content,'这个怎么做？');
+  await send(456,'这条说了什么？','1');
+  assert.equal(calls.length,3);
+  assert.match(outgoing.at(-1).message[0].data.text,/没能读取/);
+});
+
 test('OneBot recognizes signed-in peer audio, replies in kind and retains the same conversation', async t => {
   const {engine, config} = await fixture(t);
   engine.voice = await VoiceSettings.open(config.dataDir);
