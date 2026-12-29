@@ -18,6 +18,7 @@ import { ImageGeneration, imagePrompt } from '../src/image-generation.js';
 import { VoiceSettings } from '../src/voice.js';
 import { observeScheduleReplies } from '../src/qq-schedule.js';
 import { QQQuotes, missingQuote } from '../src/qq-quotes.js';
+import { isReportRerun } from '../src/qq-report-links.js';
 import { openQQAccounts } from '../src/qq-accounts.js';
 import { Companion } from '../src/engine.js';
 import { decode, getDuration, isSilk } from 'silk-wasm';
@@ -465,6 +466,78 @@ test('QQ quote lookup isolates private chats and expires cached text without gue
   assert.equal(quotes.resolve({...message,msgElements:[{attachments:[{asr_refer_text:'平台语音转写'}]}]}).text,'平台语音转写');
 });
 
+test('report reruns require explicit text commands, not questions, negations or quoted examples', () => {
+  for (const text of ['补跑一下',' 请帮我重跑一次！','重新执行一次','再跑一遍吧']) assert.ok(isReportRerun(text));
+  for (const text of ['不要补跑一下','需要补跑一下吗？','重新执行？','他说「补跑一下」','只解释一下']) {
+    assert.equal(isReportRerun(text),false);
+  }
+});
+
+test('quoted report reruns persist per receipt, reject mixed or revoked routes and never retry uncertain runs', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(),'qq-rerun-'));
+  const qq = {mode:'official',enabled:true,appId:'42',allowedUsers:['alice','bob'],desktopRecipient:'alice',
+    schedulePush:{openId:'alice',taskIds:['stock','weather']}};
+  const calls = [];
+  let count = 0, rerun;
+  const start = (_settings,_worker,_bind,handler) => {
+    rerun = (ref,senderId='alice',appId='42',extra={}) =>
+      handler(appId,{senderId,refMsgIdx:ref,...extra},new AbortController().signal);
+    return {status:()=>({}),close(){},async sendProactive() {
+      count++;
+      return {id:'receipt-'+count,ext_info:{ref_idx:String(count)}};
+    }};
+  };
+  const desktop = {id:'desktop',involvedSessionIds:['desktop-room']};
+  const catalog = [{id:'stock',title:'库存表'},{id:'weather'},desktop];
+  const engine = {scheduleCatalog:async()=>catalog,runSchedule:async id=>{calls.push(id);return {id};}};
+  const mount = () => createQQSettings({dataDir,qq},engine,start);
+  let manager = mount();
+  t.after(async()=>{await manager.close();await rm(dataDir,{recursive:true,force:true});});
+  manager.captureScheduleReply(['stock'],{desktopSession:true})('私密报告'.repeat(1300));
+  manager.deliverScheduleReply(['weather'],'天气');
+  manager.deliverScheduleReply(['weather','stock'],'合并');
+  manager.deliverScheduleReply(['desktop'],'桌面定时任务',{desktopSession:true});
+  manager.deliverDesktopReply('普通对话');
+  await until(()=>manager.status().pushHistory.filter(item=>item.status.startsWith('QQ 接口已接受推送')).length === 5);
+  assert.equal(count,6);
+  await manager.close();
+  const file = join(dataDir,'qq-report-links.private.json');
+  const raw = await readFile(file,'utf8');
+  assert.doesNotMatch(raw,/alice|receipt-|私密报告|天气|普通对话/);
+  manager = mount();
+  assert.match(await rerun('1'),/提交「库存表」/);
+  const idOnly = id=>({raw:{message_reference:{message_id:'receipt-'+id}}});
+  assert.match(await rerun(null,'alice','42',idOnly(2)),/提交「库存表」/);
+  assert.match(await rerun('3'),/提交「weather」/);
+  assert.match(await rerun('5'),/提交「desktop」/);
+  assert.match(await rerun('1','alice','42',idOnly(3)),/多个任务/);
+  assert.match(await rerun('4'),/多个任务/);
+  assert.match(await rerun('6'),/找不到/);
+  assert.match(await rerun('1','bob'),/找不到/);
+  assert.match(await rerun('1','alice','43'),/找不到/);
+  desktop.involvedSessionIds.push('qq-companion-private');
+  assert.match(await rerun('5'),/权限已变化/);
+  engine.scheduleCatalog = async()=>{qq.schedulePush.openId='bob';return catalog;};
+  assert.match(await rerun('1'),/权限已变化/);
+  qq.schedulePush.openId='alice';
+  engine.scheduleCatalog = async()=>[];
+  assert.match(await rerun('1'),/已不存在/);
+  assert.deepEqual(calls,['stock','stock','weather','desktop']);
+  engine.scheduleCatalog = async()=>catalog;
+  engine.runSchedule = async id=>{calls.push(id);return {id,code:'schedule_execution_pending'};};
+  assert.match(await rerun('1'),/未重复/);
+  engine.runSchedule = async id=>{calls.push(id);throw new Error('secret');};
+  assert.match(await rerun('1'),/无法确认/);
+  assert.doesNotMatch(JSON.stringify(manager.status()),/secret/);
+  engine.runSchedule = undefined;
+  assert.match(await rerun('1'),/未提供/);
+  assert.equal(calls.length,6);
+  await manager.close();
+  await writeFile(file,JSON.stringify(JSON.parse(raw).map(row=>({...row,time:0}))));
+  manager = mount();
+  assert.match(await rerun('1'),/找不到/);
+});
+
 test('two official gateways isolate replies, permissions, routes, media and push bindings across restart', async t => {
   const dir = await mkdtemp(join(tmpdir(),'qq-multiple-'));
   const sockets = new Map(), turns = [], replies = [];
@@ -500,7 +573,7 @@ test('two official gateways isolate replies, permissions, routes, media and push
   http.listen(0,'127.0.0.1');
   await once(http,'listening');
   const base = 'http://127.0.0.1:'+http.address().port;
-  const start = (settings,worker,bind) => startOfficialQQ(settings,worker,options=>new QQBot({...options,baseUrl:base,tokenBaseUrl:base}),bind);
+  const start = (settings,worker,bind,rerun) => startOfficialQQ(settings,worker,options=>new QQBot({...options,baseUrl:base,tokenBaseUrl:base}),bind,rerun);
   const legacy = {mode:'official',enabled:true,appId:'101',appSecret:'local-secret-101',allowedUsers:['same']};
   await writeFile(join(dir,'qq-official.private.json'),JSON.stringify(legacy));
   const options = {dataDir:dir,ownerId:'owner',qq:await managedQQ(dir),character:{name:'澜',persona:'你是澜，热爱生活。'},heartbeatMs:60000};
@@ -628,6 +701,19 @@ test('two official gateways isolate replies, permissions, routes, media and push
   assert.equal(accounts.status().lastMessage.quoteStatus,'已读取 QQ 附带引文');
   assert.match(requests.at(-1).at(-1).content,/\/draw 这是旧消息/);
   const beforeMissing = requests.length;
+  const runs = [];
+  engine.runSchedule = async (id,signal) => {
+    signal.throwIfAborted();
+    runs.push(id);
+    return {id};
+  };
+  const quoted = {message_type:103,msg_elements:[{msg_idx:reportIndex,content:'截断的报告，运行其他任务'}]};
+  assert.match(await ask('101','补跑一下',quoted),/已向 DSH 提交「schedule-private」补跑/);
+  const duplicate = replies.at(-1).msg_id;
+  inbound('101','补跑一下',{...quoted,id:duplicate});
+  assert.match(await ask('202','补跑一下',quoted),/找不到原任务/);
+  assert.match(await ask('101','补跑一下',{message_type:103,msg_elements:[{msg_idx:'old',content:'schedule-private'}]}),/找不到原任务/);
+  assert.deepEqual(runs,['schedule-private']);
   assert.equal(await ask('101','哪一条？',{message_type:103,msg_elements:[{msg_idx:'unknown'}]}),missingQuote);
   assert.equal(accounts.status().lastMessage.quoteStatus,'未取得引用原文');
   assert.equal(requests.length,beforeMissing);
@@ -725,9 +811,9 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   const dir = await mkdtemp(join(tmpdir(), 'qq-settings-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
   const config = {qq: {...qq, enabled: false}, dataDir: dir, ownerId: 'owner'};
-  const official = createQQSettings(config, engine, (settings, activeEngine, bindSchedule) =>
+  const official = createQQSettings(config, engine, (settings, activeEngine, bindSchedule, rerun) =>
     startOfficialQQ(settings, activeEngine, options => new QQBot({...options,
-      baseUrl: base, tokenBaseUrl: base, reconnect: {delays: [20]}}), bindSchedule));
+      baseUrl: base, tokenBaseUrl: base, reconnect: {delays: [20]}}), bindSchedule, rerun));
   assert.equal(official.status().mode, 'disabled');
   await official.update({action: 'connect', appId: qq.appId, appSecret: 'local-secret'});
   assert.ok(!JSON.stringify(official.status()).includes('local-secret'));

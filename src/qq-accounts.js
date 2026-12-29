@@ -27,6 +27,7 @@ export async function openQQAccounts(config, engine, {start, scan} = {}) {
       get gender() { return engine.genderFor(id); },
       get harnessRouting() { return engine.harnessRouting; },
       get scheduleCatalog() { return engine.scheduleCatalog; },
+      get runSchedule() { return engine.runSchedule; },
       snapshot:()=>engine.snapshot(id),
       chat:(user,text,llm,note)=>engine.chat(user,text,llm,note,id),
       images:await ImageGeneration.open(dir), voice:await VoiceSettings.open(dir)

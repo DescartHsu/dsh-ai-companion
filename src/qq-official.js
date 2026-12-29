@@ -5,6 +5,7 @@ import { downloadQQAudio, VoiceError } from './voice.js';
 import { QQSessionError } from './qq-harness.js';
 import { QQImageConversations } from './qq-image-conversation.js';
 import { QQQuotes, missingQuote } from './qq-quotes.js';
+import { isReportRerun } from './qq-report-links.js';
 
 function replyProblem(error, harness) {
   if (error instanceof QQSessionError) return error.message;
@@ -17,7 +18,7 @@ function replyProblem(error, harness) {
   return 'AI伙伴未能生成回复，请检查模型配置。';
 }
 
-export function startOfficialQQ(config, engine, createBot = options => new QQBot(options), bindSchedule) {
+export function startOfficialQQ(config, engine, createBot = options => new QQBot(options), bindSchedule, rerun) {
   const bot = createBot({
     appId: config.appId,
     appSecret: config.appSecret || process.env[config.appSecretEnv],
@@ -108,6 +109,14 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
         }
       } else if (ping) {
         text = 'QQ 收发正常。';
+      } else if (quote && !audio && isReportRerun(content)) {
+        activity.status = '正在核对引用的定时任务';
+        try {
+          text = rerun ? await rerun(config.appId, message, controller.signal) : '当前连接不支持引用补跑。';
+        } catch {
+          text = '无法确认补跑状态，请先查看 DSH 的任务记录，避免重复执行。';
+        }
+        activity.quoteStatus = text;
       } else if (quote?.missing) {
         text = missingQuote;
       } else {

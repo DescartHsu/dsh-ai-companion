@@ -1,3 +1,15 @@
+export function attachScheduleService(engine, schedule) {
+  if (typeof schedule.catalog !== 'function') return;
+  const catalog = () => schedule.catalog();
+  engine.scheduleCatalog = catalog;
+  engine.runSchedule = typeof schedule.run === 'function' ? (id, signal) => schedule.run({id}, signal) : undefined;
+  return () => {
+    if (engine.scheduleCatalog !== catalog) return;
+    delete engine.scheduleCatalog;
+    delete engine.runSchedule;
+  };
+}
+
 // The IDs come from successful native tool settlements in the originating turn,
 // including schedule_create calls made through DSH's programmatic tools.
 export function createdScheduleIds(events, turn) {

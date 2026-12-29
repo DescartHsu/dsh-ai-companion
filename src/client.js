@@ -210,6 +210,7 @@ window.__ModuleLoader__.load({
         h('h3',null,'定时任务推送状态'),
         qq.mode === 'disabled' && h('p',null,'QQ 机器人未启用。'),
         !qq.scheduleAvailable && h('p',null,'DSH 任务列表暂不可用，仍会记录收到的定时任务事件。'),
+        qq.canRerunReport && h('p',null,'在 QQ 私聊引用最近 7 天内收到的单项任务报告，回复「补跑一下」即可重新执行原任务。仅支持升级后收到的报告。'),
         !qq.harness && h('p',null,'选择「DSH 工作区与模型」后即可在 QQ 私聊创建定时任务。'),
         h('p',{role:'status'}, history.length ? '最近记录 · ' + history[0].status : '尚无推送记录。可检查已有任务的 DSH 触发时间和 QQ 收件人。'),
         history.length > 0 && h('details',null,h('summary',null,'查看推送记录'),

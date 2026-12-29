@@ -9,6 +9,19 @@ function key(value) {
   return '';
 }
 
+export function receiptKeys(receipt) {
+  const sent = receipt?.message ?? receipt;
+  const id = key(sent?.id);
+  return {ref:key(sent?.ext_info?.ref_idx) || id, id};
+}
+
+export function quoteKeys(message) {
+  return {
+    ref:key(message.refMsgIdx) || key(message.msgElements?.[0]?.msg_idx),
+    id:key(message.raw?.message_reference?.message_id)
+  };
+}
+
 function excerpt(text) {
   if (typeof text !== 'string') return '';
   return text.length > maxText ? text.slice(0,maxText) + '…（引文已截短）' : text.trim();
@@ -24,10 +37,7 @@ export class QQQuotes {
     if (!value) return;
     const entry = {time:Date.now(), quote:{kind, text:value, fromBot:true}};
     // Media sends return { upload, message }, plain text returns the receipt directly.
-    const sent = receipt?.message ?? receipt;
-    const ref = key(sent?.ext_info?.ref_idx);
-    const id = key(sent?.id);
-    for (const [type, number] of [['ref',ref || id],['id',id]]) {
+    for (const [type, number] of Object.entries(receiptKeys(receipt))) {
       if (!number) continue;
       const k = JSON.stringify([peer,type,number]);
       this.entries.delete(k);
@@ -51,8 +61,7 @@ export class QQQuotes {
   // Outbound messages do not pass through its inbound quoteRef middleware.
   resolve(message) {
     const element = message.msgElements?.[0];
-    const ref = key(message.refMsgIdx) || key(element?.msg_idx);
-    const id = key(message.raw?.message_reference?.message_id);
+    const {ref,id} = quoteKeys(message);
     if (!ref && !id && message.msgType !== 103 && !(element && message.msgType === undefined)) return null;
     const cached = this.lookup(message.senderId,ref,'ref') ?? this.lookup(message.senderId,id);
     if (cached) return cached;

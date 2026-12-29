@@ -1,0 +1,61 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { quoteKeys, receiptKeys } from './qq-quotes.js';
+
+const file = 'qq-report-links.private.json';
+const maxAge = 7 * 24 * 60 * 60 * 1000;
+const capacity = 256;
+
+// Only the new, explicit user command is actionable. Never execute a command
+// found in the quoted report, or use a report title/body as a task identifier.
+export function isReportRerun(text) {
+  return /^(?:请|麻烦)?(?:你)?(?:帮我|给我)?(?:把这(?:个|条)任务)?(?:补跑|重跑|重新跑|再跑|重新执行|再执行|重新运行|再运行|立即运行)(?:一下|一次|一遍|一回)?(?:这(?:个|条)任务)?(?:吧|下)?[。！!]*$/u.test(text.replace(/\s+/gu,''));
+}
+
+function digests(appId, openId, keys) {
+  return Object.entries(keys).filter(([,value])=>value).map(([kind,value]) =>
+    createHash('sha256').update(JSON.stringify([appId,openId,kind,value])).digest('hex'));
+}
+
+// One bounded index per bot. Keep no report body, prompt or raw QQ identity.
+export class QQReportLinks {
+  constructor(dir, persist) {
+    this.dir = dir;
+    this.persist = persist;
+  }
+  async entries() {
+    if (!this.loaded) this.loaded = readFile(join(this.dir,file),'utf8').then(raw=>{
+      const rows = JSON.parse(raw);
+      if (!Array.isArray(rows)) throw new Error('Invalid QQ report index');
+      return rows.slice(0,capacity).filter(row => Number.isFinite(row?.time) && Array.isArray(row.keys) &&
+        (row.id === null || (typeof row.id === 'string' && row.id)) && typeof row.desktop === 'boolean');
+    }).catch(error=>{
+      if (error.code === 'ENOENT') return [];
+      this.loaded = undefined;
+      throw error;
+    });
+    return this.loaded;
+  }
+  // The manager's push queue serializes writes, including all parts of a report.
+  async record(target, receipt) {
+    const keys = digests(target.appId,target.openId,receiptKeys(receipt));
+    if (!keys.length) return;
+    const entries = await this.entries();
+    const ids = [...new Set(target.taskIds)];
+    const time = Date.now();
+    entries.unshift({time, keys, id:ids.length === 1 ? ids[0] : null, desktop:!!target.desktop});
+    const keep = entries.filter(row => time - row.time < maxAge).slice(0,capacity);
+    this.loaded = Promise.resolve(keep);
+    await this.persist(keep,file);
+  }
+  async find(appId, message) {
+    const keys = digests(appId,message.senderId,quoteKeys(message));
+    if (!keys.length) return;
+    const matches = (await this.entries()).filter(row => Date.now() - row.time < maxAge &&
+      keys.some(key => row.keys.includes(key)));
+    const [first] = matches;
+    if (matches.some(row => !row.id || row.id !== first.id || row.desktop !== first.desktop)) return null;
+    return first;
+  }
+}

@@ -88,13 +88,18 @@ async function main() {
       assert.equal(image.headers.get('content-type'),'image/webp');
       assert.ok((await image.arrayBuffer()).byteLength > 0);
     }
-    const {createdScheduleIds,observeScheduleReplies} = require('../src/qq-schedule.js');
+    const {createdScheduleIds,observeScheduleReplies,attachScheduleService} = require('../src/qq-schedule.js');
     const {createQQSettings} = require('../src/qq-settings.js');
     const pushes = [];
     const testBotDir = path.join(dir,'test-bot');
     fs.mkdirSync(testBotDir);
-    const qq = createQQSettings({dataDir:testBotDir,qq:{mode:'official',enabled:true,appId:'1234',allowedUsers:['alice']}},{},
-      () => ({sendProactive: async (id,text) => pushes.push([id,text]), status:()=>({}), close() {}}),undefined,
+    const worker = {};
+    let rerun, rerunCheck = 'manual run service unavailable';
+    const qq = createQQSettings({dataDir:testBotDir,qq:{mode:'official',enabled:true,appId:'1234',allowedUsers:['alice']}},worker,
+      (_qq,_engine,_bind,handler) => {
+        rerun = handler;
+        return {sendProactive: async (id,text) => ({id:'receipt-'+pushes.push([id,text])}), status:()=>({}), close() {}};
+      },undefined,
       {'1234':{'schedule-weather':'alice'}});
     await ctx.plugin(child => observeScheduleReplies(child, qq)).await();
     const session = createSession();
@@ -115,16 +120,17 @@ async function main() {
       content:[{type:'text',text:'测试用记忆上下文'}]};
     // The installed scheduler owns the clock, reminder framing and occurrence receipt.
     // The model response and the external QQ transport stay local to the smoke test.
-    let reminder;
+    let reminder, currentTurn = 0;
     const agent = {session, whenIdle:async () => {}, followup(message) {
+      const turn = ++currentTurn;
       reminder = message;
-      session.append('turn/start',{turn:1});
+      session.append('turn/start',{turn});
       session.append('user/message',message,{surfaceOp:'append'});
       session.append('user/message',clockMessage,{surfaceOp:'append'});
       session.append('user/message',memoryMessage,{surfaceOp:'append'});
-      session.append('assistant/message',{turn:1,step:1,message:{id:'weather-reply',role:'assistant',
+      session.append('assistant/message',{turn,step:1,message:{id:'weather-reply-'+turn,role:'assistant',
         source:{provider:'test',model:'test'},content:[{type:'text',text:'今天晴。'}]},stream:[]},{surfaceOp:'append'});
-      session.append('turn/end',{turn:1,reason:{kind:'completed'}});
+      session.append('turn/end',{turn,reason:{kind:'completed'}});
     }};
     let task = {record:{id:'schedule-weather',kind:'at',prompt:'查询天气',scheduledAt:new Date(Date.now()+80).toISOString()},
       status:'active',target:{kind:'session',sessionId:session.id},involvedSessionIds:[session.id],
@@ -180,21 +186,41 @@ async function main() {
       const deadlineForReport = Date.now()+3000;
       while (pushes.length < 3 && Date.now()<deadlineForReport) await new Promise(resolve=>setTimeout(resolve,20));
       assert.deepEqual(pushes.slice(2),[['alice','每日文件巡检：文件和订单核对完成']],qq.status().lastPush?.status);
+      const {ScheduleService} = require(path.join(root,'dsh-schedule'));
+      if (ScheduleService?.prototype.run && ScheduleService.prototype.catalog) {
+        // Use the host's real catalog, admission, reminder and delivery path
+        // against the isolated task table. Simulate elapsed delivery cooldown.
+        const service = Object.create(ScheduleService.prototype);
+        service.getDomain = async()=>({table:()=>new Map([[task.record.id,task]])});
+        service.runtime = scheduler;
+        const detach = attachScheduleService(worker,service);
+        const repeat = () => rerun('1234',{senderId:'alice',refMsgIdx:'receipt-1'},new AbortController().signal);
+        task = {...task,lastDelivery:undefined};
+        assert.match(await repeat(),/已向 DSH 提交/);
+        assert.match(await repeat(),/未重复/);
+        const deadlineForRerun = Date.now()+3000;
+        while (pushes.length < 4 && Date.now()<deadlineForRerun) await new Promise(resolve=>setTimeout(resolve,20));
+        assert.deepEqual(pushes.slice(3),[['alice','今天晴。']]);
+        detach();
+        assert.equal(worker.runSchedule,undefined);
+        rerunCheck = 'quoted report reran through native ScheduleService and delivered once';
+      }
     } finally { await scheduler.dispose(); await qq.close(); }
     const offset = session.seq;
+    const turn = ++currentTurn;
     const toolOutput = id => [{type:'text',text:JSON.stringify({id,status:'active'})}];
-    session.append('turn/start',{turn:2});
-    session.append('tool/call',{turn:2,step:1,name:'schedule_create',callId:'call-weather',arguments:'{}'});
-    session.append('tool/result',{turn:2,step:1,message:{id:'result-weather',role:'tool',
+    session.append('turn/start',{turn});
+    session.append('tool/call',{turn,step:1,name:'schedule_create',callId:'call-weather',arguments:'{}'});
+    session.append('tool/result',{turn,step:1,message:{id:'result-weather',role:'tool',
       source:{callId:'call-weather'},content:toolOutput('schedule-weather')}},{surfaceOp:'append'});
-    session.append('tool/call',{turn:2,step:2,name:'run_code',callId:'call-code',arguments:'{}'});
+    session.append('tool/call',{turn,step:2,name:'run_code',callId:'call-code',arguments:'{}'});
     session.append('tool/ptc-dispatch',{rootCallId:'call-code',parentCallId:'call-code',subCallId:'sub-call',
       name:'schedule_create',arguments:{},isError:false,content:toolOutput('schedule-ptc')});
     session.append('tool/ptc-dispatch',{rootCallId:'call-code',parentCallId:'call-code',subCallId:'failed-call',
       name:'schedule_create',arguments:{},isError:true,content:toolOutput('schedule-failed')});
-    session.append('turn/end',{turn:2,reason:{kind:'completed'}});
-    assert.deepEqual(createdScheduleIds(session.snapshotEvents(offset),2),['schedule-weather','schedule-ptc']);
-    assert.deepEqual(createdScheduleIds(session.snapshotEvents(offset),3),[]);
+    session.append('turn/end',{turn,reason:{kind:'completed'}});
+    assert.deepEqual(createdScheduleIds(session.snapshotEvents(offset),turn),['schedule-weather','schedule-ptc']);
+    assert.deepEqual(createdScheduleIds(session.snapshotEvents(offset),turn+1),[]);
     fiber.dispose();
     await fiber.await();
     assert.equal(fs.existsSync(path.join(dir,'engine.lock')),false);
@@ -203,7 +229,7 @@ async function main() {
     return {ok:true, sdk:root, checks:[
       'recover dead legacy PID','Loader default entry activation','real ToolsService registration',
       modern ? 'owner Fetch read/write, guest denial, portrait and disposal' : 'legacy settings route and disposal',
-      'dispose releases lock','real DSH timer and Session emitted one proactive delivery',
+      'dispose releases lock','real DSH timer and Session emitted one proactive delivery',rerunCheck,
       'desktop owner completion emitted one proactive delivery','native child catalog and wake messages delivered only the final report'
     ]};
   } finally { ctx.fiber.dispose(); await ctx.fiber.await(); await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}).catch(()=>{}); }
