@@ -94,7 +94,7 @@ async function main() {
     const testBotDir = path.join(dir,'test-bot');
     fs.mkdirSync(testBotDir);
     const worker = {};
-    let rerun, rerunCheck = 'manual run service unavailable';
+    let rerun, rerunCheck = 'manual run service unavailable', editCheck = 'schedule edit unavailable';
     const qq = createQQSettings({dataDir:testBotDir,qq:{mode:'official',enabled:true,appId:'1234',allowedUsers:['alice']}},worker,
       (_qq,_engine,_bind,handler) => {
         rerun = handler;
@@ -108,7 +108,7 @@ async function main() {
     // Use the installed clock plugin to produce the very same user-role snapshot
     // the desktop appends alongside the reminder at the first model step.
     await clock.apply({
-      fiber:{assertActive(){}},
+      fiber:ctx.fiber,
       sessionProjections:{register:async () => ({stateOf:()=>({browserTurn:1,browserTimeZones:[]})})},
       on:(name,callback)=>{assert.equal(name,'agent/pre-step');preStep=callback;}
     },{timeZone:'Asia/Shanghai',refreshIntervalMs:0});
@@ -135,7 +135,7 @@ async function main() {
     let task = {record:{id:'schedule-weather',kind:'at',prompt:'查询天气',scheduledAt:new Date(Date.now()+80).toISOString()},
       status:'active',target:{kind:'session',sessionId:session.id},involvedSessionIds:[session.id],
       deliveryHistory:{records:[],earlierRecordsUnavailable:false,earlierRecordsPruned:false}};
-    const scheduler = new ScheduleRuntime({agents:{withoutInitiator:fn=>fn()},sessions:{flush:async()=>true},
+    const scheduler = new ScheduleRuntime({fiber:ctx.fiber,agents:{withoutInitiator:fn=>fn()},sessions:{flush:async()=>true},
       get:()=>undefined, waterfall:(_name,_id,fn)=>fn(), logger:console},()=>[task],fn=>fn(),async next=>{task=next;},
       ()=>{}, {retention:{days:7,maxRecords:10}},async()=>agent);
     try {
@@ -172,20 +172,20 @@ async function main() {
       function reportTurn(turn, inputs, text) {
         parent.append('turn/start',{turn});
         for (const input of inputs) parent.append('user/message',input,{surfaceOp:'append'});
-        if (turn === 19) for (const id of ['files','orders']) {
+        if (turn === 19) for (const id of ['files','notes']) {
           establishCatalogChild(parent,{id,createdAt:Date.now()},{mode:'spawn',label:id},id);
         }
         parent.append('assistant/message',{turn,step:1,message:{id:'result-'+turn,role:'assistant',
           source:{provider:'test',model:'test'},content:[{type:'text',text}]},stream:[]},{surfaceOp:'append'});
         parent.append('turn/end',{turn,reason:{kind:'completed'}});
       }
-      reportTurn(19,[reminder],'巡检已启动');
-      reportTurn(20,[done('files'),createAgentMessage({id:'orders'},'orders',[{type:'text',text:'核对中'}])],'正在核对订单');
-      reportTurn(21,[done('orders'),memoryMessage],'每日文件巡检：文件和订单核对完成');
-      reportTurn(22,[done('orders')],'无关的后续回复');
+      reportTurn(19,[reminder],'汇总已启动');
+      reportTurn(20,[done('files'),createAgentMessage({id:'notes'},'notes',[{type:'text',text:'核对中'}])],'正在整理笔记');
+      reportTurn(21,[done('notes'),memoryMessage],'示例阅读周报：书目和笔记整理完成');
+      reportTurn(22,[done('notes')],'无关的后续回复');
       const deadlineForReport = Date.now()+3000;
       while (pushes.length < 3 && Date.now()<deadlineForReport) await new Promise(resolve=>setTimeout(resolve,20));
-      assert.deepEqual(pushes.slice(2),[['alice','每日文件巡检：文件和订单核对完成']],qq.status().lastPush?.status);
+      assert.deepEqual(pushes.slice(2),[['alice','示例阅读周报：书目和笔记整理完成']],qq.status().lastPush?.status);
       const {ScheduleService} = require(path.join(root,'dsh-schedule'));
       if (ScheduleService?.prototype.run && ScheduleService.prototype.catalog) {
         // Use the host's real catalog, admission, reminder and delivery path
@@ -201,8 +201,56 @@ async function main() {
         const deadlineForRerun = Date.now()+3000;
         while (pushes.length < 4 && Date.now()<deadlineForRerun) await new Promise(resolve=>setTimeout(resolve,20));
         assert.deepEqual(pushes.slice(3),[['alice','今天晴。']]);
+        if (service.edit) {
+          // Use the native edit FIFO, revision check, schema and framing.
+          // Keep its storage and desktop notification queue isolated.
+          const {createWeeklyScheduleRecord,createEveryScheduleRecord,renderReminderFraming,renderRecurringReminderBatchFraming} =
+            require(path.join(root,'dsh-schedule'));
+          const {parseTaskEdit} = require('../src/qq-task-edit.js');
+          const prompt = '提醒归还图书。星期日跳过。';
+          const record = createWeeklyScheduleRecord(task.record.id,prompt,
+            {time_zone:'Asia/Shanghai',time:'09:10:00',weekdays:[1,2,3,4,5,6]},Date.now(),'还书');
+          task = {...task,record,status:'active'};
+          const table = new Map([[record.id,task]]);
+          table.put = async (id,value) => { table.set(id,value); task = value; };
+          service.getDomain = async()=>({table:()=>table});
+          service.chain = Promise.resolve();
+          service.owner = ctx.fiber;
+          service.ownerSignal = ctx.fiber.signal;
+          service.emitChanged = service.queueNotification = () => {};
+          service.validateTarget = async target => assert.equal(target.sessionId,session.id);
+          const change = text => rerun('1234',{senderId:'alice',refMsgIdx:'receipt-1'},
+            new AbortController().signal,parseTaskEdit(text));
+          assert.match(await change('法定节假日也不要提醒我'),/已更新/);
+          assert.ok(task.record.prompt.startsWith(prompt));
+          assert.equal(task.record.scheduledAt,record.scheduledAt);
+          assert.match(await change('改到 11:45'),/已更新/);
+          assert.deepEqual(task.record.weekdays,record.weekdays);
+          assert.equal(task.record.time,'11:45:00.000');
+          assert.match(await change('暂停提醒'),/已暂停/);
+          assert.equal(task.status,'paused');
+          assert.match(await change('恢复提醒'),/已恢复/);
+          assert.equal(task.status,'active');
+          const deliver = text => agent.followup({role:'user',id:crypto.randomUUID(),source:{kind:'schedule'},
+            content:[{type:'text',text}]});
+          const holiday = '2027-01-01T03:45:00.000Z';
+          deliver(renderReminderFraming({...task.record,scheduledAt:holiday}));
+          assert.match(qq.status().lastPush.status,/节假日.*跳过/);
+          deliver(renderRecurringReminderBatchFraming([{record:task.record,occurrenceAt:holiday}]));
+          assert.match(qq.status().lastPush.status,/节假日.*跳过/);
+          deliver(renderReminderFraming({...task.record,scheduledAt:'2027-01-04T03:45:00.000Z'}));
+          const end = Date.now()+3000;
+          while (pushes.length < 5 && Date.now()<end) await new Promise(resolve=>setTimeout(resolve,20));
+          assert.deepEqual(pushes.slice(4),[['alice','今天晴。']]);
+          await table.put(record.id,{...task,record:createEveryScheduleRecord(record.id,task.record.prompt,3600,Date.now(),'还书')});
+          assert.match(await change('改成每30分钟提醒一次'),/已更新/);
+          assert.equal(task.record.everySeconds,1800);
+          assert.match(task.record.prompt,/节假日/);
+          editCheck = 'native quoted task edit, holiday suppression, weekday delivery, retiming, pause and resume';
+        }
         detach();
         assert.equal(worker.runSchedule,undefined);
+        assert.equal(worker.editSchedule,undefined);
         rerunCheck = 'quoted report reran through native ScheduleService and delivered once';
       }
     } finally { await scheduler.dispose(); await qq.close(); }
@@ -226,10 +274,10 @@ async function main() {
     assert.equal(fs.existsSync(path.join(dir,'engine.lock')),false);
     if (modern) assert.equal((await fetchRoute('owner')).status,404);
     else assert.equal(statusRoute, null);
-    return {ok:true, sdk:root, checks:[
+    return {ok:true, sdk:require(path.join(root,'dsh-schedule','package.json')).version, checks:[
       'recover dead legacy PID','Loader default entry activation','real ToolsService registration',
       modern ? 'owner Fetch read/write, guest denial, portrait and disposal' : 'legacy settings route and disposal',
-      'dispose releases lock','real DSH timer and Session emitted one proactive delivery',rerunCheck,
+      'dispose releases lock','real DSH timer and Session emitted one proactive delivery',rerunCheck,editCheck,
       'desktop owner completion emitted one proactive delivery','native child catalog and wake messages delivered only the final report'
     ]};
   } finally { ctx.fiber.dispose(); await ctx.fiber.await(); await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}).catch(()=>{}); }

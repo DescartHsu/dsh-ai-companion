@@ -1,8 +1,10 @@
 node_modules/
 config.local.json
-qq-official.private.json
-qq-schedules.private.json
-tts.private.json
+*.private.json
+*.private.json.*.tmp
+qq-accounts/
+engine.lock
+state.json
 data/
 *.tgz
 *.log

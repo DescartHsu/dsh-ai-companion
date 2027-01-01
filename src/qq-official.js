@@ -6,6 +6,7 @@ import { QQSessionError } from './qq-harness.js';
 import { QQImageConversations } from './qq-image-conversation.js';
 import { QQQuotes, missingQuote } from './qq-quotes.js';
 import { isReportRerun } from './qq-report-links.js';
+import { parseTaskEdit } from './qq-task-edit.js';
 
 function replyProblem(error, harness) {
   if (error instanceof QQSessionError) return error.message;
@@ -18,7 +19,7 @@ function replyProblem(error, harness) {
   return 'AI伙伴未能生成回复，请检查模型配置。';
 }
 
-export function startOfficialQQ(config, engine, createBot = options => new QQBot(options), bindSchedule, rerun) {
+export function startOfficialQQ(config, engine, createBot = options => new QQBot(options), bindSchedule, actOnReport) {
   const bot = createBot({
     appId: config.appId,
     appSecret: config.appSecret || process.env[config.appSecretEnv],
@@ -93,6 +94,14 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
       if (controller.signal.aborted) return;
       const target = {scope: 'c2c', targetId: senderId, msgId: messageId};
       const quote = quotes.resolve(message);
+      const change = quote && !audio ? parseTaskEdit(content) : null;
+      let recordConfirmation;
+      async function rememberConfirmation(receipt) {
+        if (!recordConfirmation) return;
+        try { await recordConfirmation(receipt); }
+        catch { activity.error = '消息已发送，但无法保存任务引用。请检查插件数据目录。'; }
+      }
+      const replyText = async value => rememberConfirmation(await sendText(target, value));
       if (quote) activity.quoteStatus = quote.missing ? '未取得引用原文'
         : quote.fromBot ? '已匹配机器人答复' : '已读取 QQ 附带引文';
       if (!audio && content.trim().toLowerCase() === '/push-test') {
@@ -109,12 +118,13 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
         }
       } else if (ping) {
         text = 'QQ 收发正常。';
-      } else if (quote && !audio && isReportRerun(content)) {
+      } else if (quote && !audio && (change || isReportRerun(content))) {
         activity.status = '正在核对引用的定时任务';
         try {
-          text = rerun ? await rerun(config.appId, message, controller.signal) : '当前连接不支持引用补跑。';
+          text = actOnReport ? await actOnReport(config.appId, message, controller.signal, change,
+            save => { recordConfirmation = save; }) : '当前连接不支持引用操作任务。';
         } catch {
-          text = '无法确认补跑状态，请先查看 DSH 的任务记录，避免重复执行。';
+          text = '无法确认操作结果，请先查看 DSH 的任务记录，避免重复执行。';
         }
         activity.quoteStatus = text;
       } else if (quote?.missing) {
@@ -134,7 +144,7 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
             if (harness) {
               if (!engine.harnessRouting) throw new QQSessionError('DSH 会话服务尚未就绪。');
               const bind = bindSchedule
-                ? ids => bindSchedule(config.appId, senderId, ids) : undefined;
+                ? async ids => { recordConfirmation = await bindSchedule(config.appId, senderId, ids); } : undefined;
               llm = engine.harnessRouting.conversation(harness, config.appId, senderId, controller.signal, bind);
             }
             return engine.chat(identity, input, llm, instruction);
@@ -146,7 +156,8 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
           if (result.failed) activity.error = text;
         } catch (error) {
           activity.error = error instanceof VoiceError ? error.message : replyProblem(error, harness);
-          text = error instanceof VoiceError ? error.message : '收到你的消息了，这次没能完成回复。请稍后重试，详情可在 DSH 的「AI伙伴 → QQ Bot」查看。';
+          recordConfirmation = undefined;
+          text = error instanceof VoiceError || quote ? activity.error : '收到你的消息了，这次没能完成回复。请稍后重试，详情可在 DSH 的「AI伙伴 → QQ Bot」查看。';
         }
       }
       if (controller.signal.aborted) return;
@@ -154,18 +165,19 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
       try {
         if (speak && engine.voice) {
           const result = await engine.voice.deliver(engine, text, Boolean(audio), controller.signal,
-            value => sendText(target, value), async buffer => {
+            replyText, async buffer => {
               const receipt = await bot.sendVoice(target, {buffer});
               quotes.remember(senderId, receipt, text, '语音');
+              await rememberConfirmation(receipt);
             });
-          activity.error = result.fallback || (result.textFailed ? 'QQ 文字发送失败。' : null);
+          activity.error = result.fallback || (result.textFailed ? 'QQ 文字发送失败。' : activity.error);
           activity.status = result.fallback ? '语音失败，已发回原文' : result.voice ? '语音已发回 QQ' : '已发回 QQ';
           return;
         }
         if (image) {
           const receipt = await bot.sendImage(target, image);
           quotes.remember(senderId, receipt, imagePrompt, '图片描述');
-        } else await sendText(target, text);
+        } else await replyText(text);
         activity.status = image ? '图片已发回 QQ' : activity.error ? '已将失败提示发回 QQ' : '已发回 QQ';
       } catch (error) {
         const codes = [];

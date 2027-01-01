@@ -1,12 +1,17 @@
+import { quietReason } from './qq-task-edit.js';
+
 export function attachScheduleService(engine, schedule) {
   if (typeof schedule.catalog !== 'function') return;
   const catalog = () => schedule.catalog();
   engine.scheduleCatalog = catalog;
   engine.runSchedule = typeof schedule.run === 'function' ? (id, signal) => schedule.run({id}, signal) : undefined;
+  engine.editSchedule = typeof schedule.edit === 'function'
+    ? (request, signal) => schedule.edit(request, undefined, signal) : undefined;
   return () => {
     if (engine.scheduleCatalog !== catalog) return;
     delete engine.scheduleCatalog;
     delete engine.runSchedule;
+    delete engine.editSchedule;
   };
 }
 
@@ -98,13 +103,18 @@ function scheduleInput(content) {
     if (notice || lines[0] === '[SCHEDULE REMINDER]') {
       const line = lines.find(value => value.startsWith('schedule_id_json: '));
       const id = JSON.parse(line?.slice('schedule_id_json: '.length));
-      return typeof id === 'string' && id ? {ids:[id], notice} : null;
+      if (typeof id !== 'string' || !id) return null;
+      const occurrence = lines.find(s=>s.startsWith('occurrence_at: '))?.slice('occurrence_at: '.length);
+      const prompt = lines.find(s=>s.startsWith('reminder_prompt_json: '))?.slice('reminder_prompt_json: '.length);
+      const quiet = !notice && prompt && quietReason(JSON.parse(prompt), occurrence);
+      return {ids:[id],notice,quiet};
     }
     if (lines[0] === '[SCHEDULE REMINDER BATCH]') {
       const line = lines.find(value => value.startsWith('reminders_json: '));
       const batch = JSON.parse(line?.slice('reminders_json: '.length));
       if (Array.isArray(batch) && batch.length && batch.every(item => typeof item?.schedule_id === 'string' && item.schedule_id)) {
-        return {ids:batch.map(item => item.schedule_id), notice:false};
+        const quiet = batch.map(item=>quietReason(item.reminder_prompt,item.occurrence_at)).find(Boolean);
+        return {ids:batch.map(item => item.schedule_id), notice:false,quiet};
       }
     }
   } catch { /* Unknown reminder format: keep the output on desktop. */ }
@@ -142,6 +152,7 @@ export function observeScheduleReplies(ctx, qq) {
     // Consume the association even on a mixed or failed wake. A later
     // activation of the same child must not receive the previous permission.
     for (const run of runs) forget(index, run);
+    if (turn.quiet) return false;
     const [original] = runs;
     const ids = original?.ids ?? turn.taskIds;
     if (unrelated || runs.size > 1 || (original && turn.taskIds.length) ||
@@ -239,6 +250,7 @@ export function observeScheduleReplies(ctx, qq) {
       else if (input.notice) turn.notices.push(...input.ids);
       else {
         turn.taskIds.push(...input.ids);
+        turn.quiet ||= input.quiet;
         turn.deliver = qq.captureScheduleReply?.([...turn.taskIds], {desktopSession:turn.desktopSession});
         qq.noteScheduleStatus?.(input.ids, 'DSH 已触发任务，正在等待本轮结果。');
       }
@@ -250,6 +262,13 @@ export function observeScheduleReplies(ctx, qq) {
       lastEnd.set(session,event.seq);
       const {desktopSession} = turn;
       if ((turn.children.size || turn.reports.size) && finishDelegation(session,turn,data.reason?.kind)) return;
+      if (turn.quiet) {
+        // A combined answer cannot be separated reliably. Never forward its
+        // muted part or retain a callback for a later child settlement.
+        const label = turn.taskIds.length > 1 ? '合并结果含免提醒任务，已留在桌面。' : '已按规则跳过本次 QQ 提醒。';
+        qq.noteScheduleStatus?.(turn.taskIds, turn.quiet + ' · ' + label);
+        return;
+      }
       if (turn.unknown) {
         qq.noteScheduleStatus?.(turn.taskIds, 'DSH 定时消息格式未识别，结果已留在桌面。');
         return;

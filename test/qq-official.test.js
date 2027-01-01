@@ -19,6 +19,7 @@ import { VoiceSettings } from '../src/voice.js';
 import { observeScheduleReplies } from '../src/qq-schedule.js';
 import { QQQuotes, missingQuote } from '../src/qq-quotes.js';
 import { isReportRerun } from '../src/qq-report-links.js';
+import { editTask, parseTaskEdit, quietReason } from '../src/qq-task-edit.js';
 import { openQQAccounts } from '../src/qq-accounts.js';
 import { Companion } from '../src/engine.js';
 import { decode, getDuration, isSilk } from 'silk-wasm';
@@ -192,19 +193,19 @@ test('overlapping reminders track only their own children, including new work on
   const sent = [];
   const qq = {deliverScheduleReply:(ids,text)=>sent.push([ids,text]),noteIncompleteSchedule:()=>{}};
   const turn = scheduleSession(qq);
-  turn({tasks:['a','b'],children:['files','orders'],text:'巡检已启动'});
+  turn({tasks:['a','b'],children:['files','notes'],text:'汇总已启动'});
   turn({tasks:['a','b'],children:['other']});
-  turn({reports:['orders'],children:['review']});
+  turn({reports:['notes'],children:['review']});
   turn({reports:['files'],inputs:[{kind:'memory'}]});
   turn({reports:['foreign'],text:'无关子代理'});
   turn({inputs:[{kind:'user',rpcId:'desktop'}],text:'桌面工作'});
   turn({inputs:[{kind:'agent-message',form:'relay',senderSessionId:'review'}]});
   assert.deepEqual(sent,[]);
-  turn({reports:['other'],text:'第二次巡检'});
-  turn({reports:['review'],text:'第一次巡检'});
+  turn({reports:['other'],text:'第二次汇总'});
+  turn({reports:['review'],text:'第一次汇总'});
   turn({reports:['review'],text:'重复通知'});
   turn({tasks:['a'],text:'普通定时回复'});
-  assert.deepEqual(sent,[[['a','b'],'第二次巡检'],[['a','b'],'第一次巡检'],[['a'],'普通定时回复']]);
+  assert.deepEqual(sent,[[['a','b'],'第二次汇总'],[['a','b'],'第一次汇总'],[['a'],'普通定时回复']]);
 });
 
 test('child ids are scoped to the parent and expire without rebinding old wakes', t => {
@@ -263,19 +264,19 @@ test('delayed reports keep their authorized target and never switch recipients o
   t.after(async()=>{await manager.close();await rm(dir,{recursive:true,force:true});});
   const turn = scheduleSession(manager);
   const tasks = ['a','b'];
-  turn({tasks,children:['files','orders']});
+  turn({tasks,children:['files','notes']});
   assert.match(manager.status().lastPush.status,/等待 2 个/);
   turn({reports:['files']});
   assert.match(manager.status().lastPush.status,/等待 1 个/);
-  const report = '《12 月 16 日每日文件巡检》\n'+'订单明细'.repeat(450);
-  turn({reports:['orders'],text:report});
+  const report = '《示例阅读周报》\n'+'笔记明细'.repeat(450);
+  turn({reports:['notes'],text:report});
   await until(()=>manager.status().lastPush.status === 'QQ 接口已接受推送');
   assert.deepEqual(sent,[['alice',report]]);
   turn({tasks,children:['long']});
-  const long = '单'.repeat(4799)+'📦订单尾注';
+  const long = '单'.repeat(4799)+'📦笔记尾注';
   turn({reports:['long'],text:long});
   await until(()=>sent.length >= 3);
-  assert.deepEqual(sent.slice(1),[['alice','单'.repeat(4799)],['alice','📦订单尾注']]);
+  assert.deepEqual(sent.slice(1),[['alice','单'.repeat(4799)],['alice','📦笔记尾注']]);
   turn({tasks,children:['reassigned']});
   await manager.update({action:'schedulePush',appId:'42',taskIds:tasks,openId:'bob'});
   turn({reports:['reassigned'],text:'旧报告不能发给新收件人'});
@@ -354,14 +355,14 @@ for (const kind of ['desktop','schedule']) {
       }
       const input = (source,text)=>emit('user/message',{source,content:[{type:'text',text}]});
       emit('turn/start',{turn:1});
-      if (kind === 'desktop') input({kind:'user',rpcId:'desktop-request'},'请整理库存');
-      else input({kind:'schedule'},'[SCHEDULE REMINDER]\nschedule_id_json: "schedule-stock"');
+      if (kind === 'desktop') input({kind:'user',rpcId:'desktop-request'},'请整理书目');
+      else input({kind:'schedule'},'[SCHEDULE REMINDER]\nschedule_id_json: "schedule-reading"');
       for (const source of extra) input({kind:source},'相同文本，仅来源不同');
-      emit('assistant/message',{turn:1,message:{content:[{type:'text',text:'库存整理完成'}]}});
+      emit('assistant/message',{turn:1,message:{content:[{type:'text',text:'书目整理完成'}]}});
       emit('turn/end',{turn:1,reason:{kind:'completed'}});
       observe(session,events.at(-1));
       assert.deepEqual(sent,extra.some(source=>source !== 'memory') ? [] :
-        [[kind === 'desktop' ? 'desktop' : 'schedule-stock','库存整理完成']],JSON.stringify(extra));
+        [[kind === 'desktop' ? 'desktop' : 'schedule-reading','书目整理完成']],JSON.stringify(extra));
     }
   });
 }
@@ -476,7 +477,7 @@ test('report reruns require explicit text commands, not questions, negations or 
 test('quoted report reruns persist per receipt, reject mixed or revoked routes and never retry uncertain runs', async t => {
   const dataDir = await mkdtemp(join(tmpdir(),'qq-rerun-'));
   const qq = {mode:'official',enabled:true,appId:'42',allowedUsers:['alice','bob'],desktopRecipient:'alice',
-    schedulePush:{openId:'alice',taskIds:['stock','weather']}};
+    schedulePush:{openId:'alice',taskIds:['reading','weather']}};
   const calls = [];
   let count = 0, rerun;
   const start = (_settings,_worker,_bind,handler) => {
@@ -488,14 +489,14 @@ test('quoted report reruns persist per receipt, reject mixed or revoked routes a
     }};
   };
   const desktop = {id:'desktop',involvedSessionIds:['desktop-room']};
-  const catalog = [{id:'stock',title:'库存表'},{id:'weather'},desktop];
+  const catalog = [{id:'reading',title:'书目表'},{id:'weather'},desktop];
   const engine = {scheduleCatalog:async()=>catalog,runSchedule:async id=>{calls.push(id);return {id};}};
   const mount = () => createQQSettings({dataDir,qq},engine,start);
   let manager = mount();
   t.after(async()=>{await manager.close();await rm(dataDir,{recursive:true,force:true});});
-  manager.captureScheduleReply(['stock'],{desktopSession:true})('私密报告'.repeat(1300));
+  manager.captureScheduleReply(['reading'],{desktopSession:true})('私密报告'.repeat(1300));
   manager.deliverScheduleReply(['weather'],'天气');
-  manager.deliverScheduleReply(['weather','stock'],'合并');
+  manager.deliverScheduleReply(['weather','reading'],'合并');
   manager.deliverScheduleReply(['desktop'],'桌面定时任务',{desktopSession:true});
   manager.deliverDesktopReply('普通对话');
   await until(()=>manager.status().pushHistory.filter(item=>item.status.startsWith('QQ 接口已接受推送')).length === 5);
@@ -505,9 +506,9 @@ test('quoted report reruns persist per receipt, reject mixed or revoked routes a
   const raw = await readFile(file,'utf8');
   assert.doesNotMatch(raw,/alice|receipt-|私密报告|天气|普通对话/);
   manager = mount();
-  assert.match(await rerun('1'),/提交「库存表」/);
+  assert.match(await rerun('1'),/提交「书目表」/);
   const idOnly = id=>({raw:{message_reference:{message_id:'receipt-'+id}}});
-  assert.match(await rerun(null,'alice','42',idOnly(2)),/提交「库存表」/);
+  assert.match(await rerun(null,'alice','42',idOnly(2)),/提交「书目表」/);
   assert.match(await rerun('3'),/提交「weather」/);
   assert.match(await rerun('5'),/提交「desktop」/);
   assert.match(await rerun('1','alice','42',idOnly(3)),/多个任务/);
@@ -522,7 +523,7 @@ test('quoted report reruns persist per receipt, reject mixed or revoked routes a
   qq.schedulePush.openId='alice';
   engine.scheduleCatalog = async()=>[];
   assert.match(await rerun('1'),/已不存在/);
-  assert.deepEqual(calls,['stock','stock','weather','desktop']);
+  assert.deepEqual(calls,['reading','reading','weather','desktop']);
   engine.scheduleCatalog = async()=>catalog;
   engine.runSchedule = async id=>{calls.push(id);return {id,code:'schedule_execution_pending'};};
   assert.match(await rerun('1'),/未重复/);
@@ -536,6 +537,73 @@ test('quoted report reruns persist per receipt, reject mixed or revoked routes a
   await writeFile(file,JSON.stringify(JSON.parse(raw).map(row=>({...row,time:0}))));
   manager = mount();
   assert.match(await rerun('1'),/找不到/);
+});
+
+test('0.1.35 receipt survives upgrade and edits cannot override a conflict or switch recipients', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(),'qq-upgrade-'));
+  const qq = {enabled:true,mode:'official',appId:'123',allowedUsers:['alice','bob'],
+    schedulePush:{openId:'alice',taskIds:['schedule-library']}};
+  const id = 'schedule-library';
+  const hash = createHash('sha256').update(JSON.stringify(['123','alice','ref','original'])).digest('hex');
+  const file = join(dataDir,'qq-report-links.private.json');
+  await writeFile(file,JSON.stringify([{time:Date.now(),keys:[hash],id,desktop:false}]));
+  const task = {id,title:'图书归还',prompt:'星期日跳过。',status:'active',kind:'cron',updatedAt:'version-1'};
+  let edit,attempts=0;
+  const change = parseTaskEdit('法定节假日也不要提醒我');
+  const engine = {scheduleCatalog:async()=>[task],editSchedule:async request=>{
+    attempts++;
+    assert.equal(request.expectedUpdatedAt,task.updatedAt);
+    return {id,code:'schedule_conflict'};
+  }};
+  const start = (_config,_worker,_bind,act)=>{
+    edit = (senderId='alice') => act('123',{senderId,refMsgIdx:'original'},new AbortController().signal,change);
+    return {status:()=>({}),close(){}};
+  };
+  const manager = createQQSettings({dataDir,qq},engine,start);
+  t.after(async()=>{await manager.close();await rm(dataDir,{recursive:true,force:true});});
+  assert.match(await edit(),/未覆盖/);
+  assert.match(await edit('bob'),/找不到/);
+  assert.equal(attempts,1);
+  engine.editSchedule = async()=>{attempts++;throw new Error('private-provider-error');};
+  assert.match(await edit(),/无法确认修改/);
+  assert.doesNotMatch(JSON.stringify(manager.status()),/private-provider-error/);
+  assert.equal(attempts,2);
+  engine.editSchedule = async()=>{attempts++;return {id};};
+  assert.match(await edit(),/未能确认修改/);
+  engine.scheduleCatalog = async()=>{qq.schedulePush.openId='bob';return [task];};
+  assert.match(await edit(),/权限已变化/);
+  assert.equal(attempts,3);
+  qq.schedulePush.openId='alice';
+  engine.scheduleCatalog = async()=>[task];
+  delete engine.editSchedule;
+  assert.match(await edit(),/未提供.*编辑/);
+});
+
+test('holiday and weekday exclusions follow Beijing occurrence dates and keep an existing Sunday rule', async () => {
+  const task = {id:'schedule-break',kind:'every',prompt:'提醒归还图书，星期日跳过。'};
+  let writes = 0;
+  const apply = text=>editTask(task,parseTaskEdit(text),async ({patch})=>{
+    writes++;
+    return Object.assign(task,patch);
+  },new AbortController().signal,()=>{});
+  for (const text of ['法定节假日也不要提醒我吗？','不是说节假日不提醒吗','他说暂停任务','怎么改到15:30？','不要暂停提醒']) {
+    assert.equal(parseTaskEdit(text),null);
+  }
+  await apply('法定节假日也不要提醒我');
+  assert.match(task.prompt,/星期日跳过。/);
+  assert.equal(quietReason(task.prompt,'2026-12-31T15:59:59Z'),undefined);
+  assert.equal(quietReason(task.prompt,'2026-12-31T16:00:00Z'),'中国大陆节假日');
+  assert.equal(quietReason(task.prompt,'2027-02-12T04:00:00Z'),'中国大陆节假日');
+  assert.equal(quietReason(task.prompt,'2027-02-14T04:00:00Z'),undefined);
+  assert.equal(quietReason(task.prompt,'2027-02-15T04:00:00Z'),undefined);
+  await apply('周末也不要提醒我');
+  assert.equal(quietReason(task.prompt,'2027-02-14T04:00:00Z'),'周日');
+  await apply('节假日恢复提醒');
+  assert.equal(quietReason(task.prompt,'2027-02-12T04:00:00Z'),undefined);
+  assert.equal(quietReason(task.prompt,'2027-02-14T04:00:00Z'),'周日');
+  assert.match(await apply('改到 08:15'),/未修改/);
+  assert.match(await apply('改到 25:61'),/无效/);
+  assert.equal(writes,3);
 });
 
 test('two official gateways isolate replies, permissions, routes, media and push bindings across restart', async t => {
@@ -685,18 +753,18 @@ test('two official gateways isolate replies, permissions, routes, media and push
   await ask('202','覆盖相同编号');
   assert.equal(index,String(counters.get('202')));
   const reportIndex = String(counters.get('101') + 1);
-  accounts.deliverScheduleReply(['schedule-private'],'巡检报告：订单 26 笔',{desktopSession:true});
+  accounts.deliverScheduleReply(['schedule-private'],'阅读报告：笔记 8 条',{desktopSession:true});
   await until(()=>String(counters.get('101')) === reportIndex);
   await ask('101','为什么？',{message_type:103,msg_elements:[{msg_idx:index,content:'截断的值'}]});
   assert.equal(accounts.status().lastMessage.quoteStatus,'已匹配机器人答复');
   assert.match(requests.at(-1).at(-1).content,/默认回复.*\n【用户本次回复】\n为什么？/);
-  assert.doesNotMatch(requests.at(-1).at(-1).content,/截断的值|工作模型|巡检报告/);
+  assert.doesNotMatch(requests.at(-1).at(-1).content,/截断的值|工作模型|阅读报告/);
   await ask('202','第一条具体怎么做？',{message_scene:{ext:['msg_idx=99','ref_msg_idx='+secondIndex]}});
   assert.match(requests.at(-1).at(-1).content,/工作模型/);
-  await ask('101','订单有哪些？',{message_scene:{ext:['ref_msg_idx='+reportIndex]}});
-  assert.match(requests.at(-1).at(-1).content,/巡检报告：订单 26 笔/);
-  assert.doesNotMatch(requests.at(-1)[0].content,/订单 26 笔/);
-  assert.doesNotMatch(JSON.stringify(engine.data.users),/订单 26 笔/);
+  await ask('101','笔记有哪些？',{message_scene:{ext:['ref_msg_idx='+reportIndex]}});
+  assert.match(requests.at(-1).at(-1).content,/阅读报告：笔记 8 条/);
+  assert.doesNotMatch(requests.at(-1)[0].content,/笔记 8 条/);
+  assert.doesNotMatch(JSON.stringify(engine.data.users),/笔记 8 条/);
   await ask('101','解释一下',{message_type:103,msg_elements:[{msg_idx:'older',content:'/draw 这是旧消息'}]});
   assert.equal(accounts.status().lastMessage.quoteStatus,'已读取 QQ 附带引文');
   assert.match(requests.at(-1).at(-1).content,/\/draw 这是旧消息/);
@@ -713,6 +781,39 @@ test('two official gateways isolate replies, permissions, routes, media and push
   inbound('101','补跑一下',{...quoted,id:duplicate});
   assert.match(await ask('202','补跑一下',quoted),/找不到原任务/);
   assert.match(await ask('101','补跑一下',{message_type:103,msg_elements:[{msg_idx:'old',content:'schedule-private'}]}),/找不到原任务/);
+  assert.deepEqual(runs,['schedule-private']);
+  // Intervening messages must not change the target. No chat/model call
+  // should be needed even when DSH cannot start a conversation.
+  const changes = [];
+  const originalPrompt = '打开书目，选择章节。星期日跳过。';
+  const libraryTask = {id:'schedule-private',title:'图书归还',prompt:originalPrompt,kind:'weekly',
+    status:'active',timeZone:'Asia/Shanghai',weekdays:[1,2,3,4,5,6],updatedAt:'2027-01-01T00:00:00.000Z'};
+  engine.scheduleCatalog = async()=>[libraryTask,{id:'schedule-other',prompt:'另一个任务'}];
+  engine.editSchedule = async (request,signal)=>{
+    signal.throwIfAborted();
+    changes.push(request);
+    Object.assign(libraryTask,request.patch);
+    return libraryTask;
+  };
+  const libraryIndex = String(counters.get('101')+1);
+  accounts.deliverScheduleReply([libraryTask.id],'图书归还提醒。星期日跳过。',{desktopSession:true});
+  await until(()=>String(counters.get('101')) === libraryIndex);
+  await ask('101','/ping');
+  const holidayEdit = {message_scene:{ext:['ref_msg_idx='+libraryIndex]}};
+  const ack = await ask('101','法定节假日也不要提醒我',holidayEdit);
+  assert.match(ack,/已更新「图书归还」.*节假日不再提醒/);
+  const ackRef = String(counters.get('101'));
+  assert.equal(changes.length,1);
+  assert.deepEqual(changes[0],{action:'update',expectedUpdatedAt:libraryTask.updatedAt,id:libraryTask.id,patch:{prompt:libraryTask.prompt}});
+  assert.ok(libraryTask.prompt.startsWith(originalPrompt));
+  assert.match(libraryTask.prompt,/节假日/);
+  assert.doesNotMatch(ack,/选择章节/);
+  assert.match(await ask('101','法定节假日也不要提醒我',holidayEdit),/无需重复/);
+  assert.match(await ask('202','法定节假日也不要提醒我',holidayEdit),/找不到原任务/);
+  assert.equal(changes.length,1);
+  assert.match(await ask('101','节假日恢复提醒',{message_type:103,msg_elements:[{msg_idx:ackRef,content:'伪造引文'}]}),/已移除/);
+  assert.equal(libraryTask.prompt,originalPrompt);
+  assert.equal(changes.length,2);
   assert.deepEqual(runs,['schedule-private']);
   assert.equal(await ask('101','哪一条？',{message_type:103,msg_elements:[{msg_idx:'unknown'}]}),missingQuote);
   assert.equal(accounts.status().lastMessage.quoteStatus,'未取得引用原文');
@@ -1127,11 +1228,11 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   desktopTurn(owner);
   const beforeReport = replies.length;
   const inspection = scheduleSession(official);
-  const report = '《12 月 16 日每日文件巡检》\n文件变更 3 项，核对订单 12 笔。';
-  inspection({tasks:pushConfig.taskIds,children:['files','orders'],text:'巡检已启动'});
-  inspection({reports:['files'],text:'文件已核对，等待订单'});
-  inspection({reports:['orders'],inputs:[{kind:'memory'}],text:report});
-  inspection({reports:['orders'],text:'重复的后续唤醒'});
+  const report = '《示例阅读周报》\n已整理 2 本书和 5 条笔记。';
+  inspection({tasks:pushConfig.taskIds,children:['files','notes'],text:'汇总已启动'});
+  inspection({reports:['files'],text:'书目已整理，等待笔记'});
+  inspection({reports:['notes'],inputs:[{kind:'memory'}],text:report});
+  inspection({reports:['notes'],text:'重复的后续唤醒'});
   await until(()=>official.status().lastPush?.status === 'QQ 接口已接受推送');
   assert.deepEqual(replies.slice(beforeReport),[{
     path:'/v2/users/visitor/messages',body:{content:report,msg_type:0}
@@ -1188,6 +1289,15 @@ test('official SDK routes allowed C2C text, images and voice, and resumes after 
   await until(()=>replies.at(-1).body.msg_id === 'quoted-voice');
   assert.equal(references.at(-1)?.类型,'语音');
   assert.equal(references.at(-1).内容,'我听到了。');
+  // A task creation confirmation also identifies the exact task, even when
+  // other users create reminders on this bot concurrently.
+  const edited = [];
+  engine.scheduleCatalog = async()=>[{id:'schedule-weather',title:'天气',prompt:'今日天气'}];
+  engine.editSchedule = async ({id,patch})=>{edited.push(id);return {id,...patch};};
+  dispatch('visitor','edit-created',{content:'法定节假日也不要提醒我',message_scene:{ext:['ref_msg_idx=reply-to-34']}});
+  await until(()=>replies.at(-1).body.msg_id === 'edit-created');
+  assert.match(replies.at(-1).body.content,/已更新「天气」/);
+  assert.deepEqual(edited,['schedule-weather']);
   await official.update({action: 'disconnect'});
   assert.equal(official.status().mode, 'disabled');
   assert.equal((await managedQQ(dir)).enabled, false);

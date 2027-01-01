@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "sdk": "I:\\DeepSeek Harness\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai",
+  "sdk": "DSH desktop (Electron)",
   "checks": [
     "Cordis activation",
     "real ToolsService registration",

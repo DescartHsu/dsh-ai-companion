@@ -2,7 +2,9 @@
 
 原生 Cordis 插件 + 共用角色引擎。原创实现，仅参考 Constellation 的本地持久记忆、连续角色状态方向，没有复制其代码、提示词或素材。角色心跳与情绪都是数值模拟。
 
-## DSH 兼容性（0.1.35）
+## DSH 兼容性（0.1.36）
+
+- 官方 QQ Bot 支持引用单项任务的提醒或确认消息修改原任务。明确的修改直接走 DSH 原生编辑接口，聊天模型不可用时也能操作。
 
 - 官方 QQ Bot 私聊支持引用定时报告发送「补跑一下」。需要 DSH 提供定时任务列表和手动运行接口。
 
@@ -11,7 +13,7 @@
 - 定时任务在主会话启动后台子代理后，AI伙伴会等待相关子代理完成，再推送主会话的汇总。详见下方「在 QQ 私聊创建定时任务」。
 
 - 修复 DSH 0.3.0-rc.1 移除 `requestRejection()` 后无法加载设置和角色图像的问题。插件按宿主提供的接口选择路由，使用新版 DSH 的主人专用 Fetch 通道，保留旧版已授权访客的只读视图。
-- 在 DSH 0.2.2-rc.5、0.3.0-rc.1 和 0.4.0-rc.1 的隔离组件中验证了加载、工具注册、角色状态读取、任务推送、引用补跑和卸载。QQ 收件使用模拟通道。未在目标桌面和真实手机上复测。
+- 在 DSH 0.2.2-rc.5、0.3.0-rc.1 和 0.4.1-alpha.1 的隔离组件中验证了加载、工具注册、角色状态读取、任务推送、引用编辑、补跑和卸载。QQ 收件使用模拟通道。未在目标桌面和真实手机上复测。
 
 - Node 自动化测试覆盖模型协议、HTTP 服务、QQ 鉴权及去重、用户隔离、持久化恢复、并发和生命周期。
 - 不接管 DSH 默认对话，不假设内部模型/界面 API。DSH 通过 `companion_chat`、`companion_state` 调用角色。
@@ -59,7 +61,7 @@ Invoke-RestMethod http://127.0.0.1:17861/chat -Method Post -Headers $headers -Co
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add (Resolve-Path ".\dsh-ai-companion-0.1.35.tgz").Path
+dsh plugin --profile desktop add (Resolve-Path ".\dsh-ai-companion-0.1.36.tgz").Path
 ```
 
 1. 检查 `%USERPROFILE%\.dsh\profiles\desktop\package.json`，在 `dsh.profile.bundles` 数组添加 `"dsh-ai-companion"`（如已有则不重复）。本机其他原生插件也使用此机制。
@@ -101,11 +103,26 @@ Fish Audio 模式将模型放入 `model` 请求头，发送 `text`、`reference_
 
 ## QQ 官方机器人私聊
 
+**引用消息修改原任务**
+
+长按官方 QQ Bot 主动发来的单项任务提醒，选择「回复」，用文字单独发送一条修改要求。v0.1.35 已记录且未过期的提醒可继续用。v0.1.36 起也可以引用创建、修改或补跑成功后的确认消息。插件只按该机器人和私聊收件人对应的消息编号查找任务，重新核对权限和任务版本。未匹配、一个报告有多个任务、绑定变化或编辑冲突时不会猜测目标或覆盖改动。
+
+| 回复示例 | 对原任务的影响 |
+| --- | --- |
+| 法定节假日也不要提醒我 | 给原任务追加免提醒规则，已有的周日规则、任务时间和收件人不变 |
+| 周末不提醒、周三也不要提醒 | 分别设置周末或指定星期免提醒 |
+| 节假日恢复提醒 | 只移除 AI伙伴添加的节假日免提醒规则 |
+| 改到 15:30 | 调整每日或每周任务的时间，保留原时区及星期 |
+| 改成每30分钟提醒一次 | 调整固定间隔任务的频率 |
+| 暂停提醒、恢复提醒 | 暂停或恢复整个任务 |
+
+免提醒按北京时间判断 DSH 给出的触发日期。中国大陆假期日历依据国务院办公厅公布的[2026 年安排](https://www.beijing.gov.cn/zhengce/zhengcefagui/202511/t20251104_4258873.html)和[2027 年安排](https://chinajob.mohrss.gov.cn/c/2026-11-09/635850.shtml)，后续年份需要更新日历。补班日不自动解除原有的星期限制。DSH 仍会按原时间触发，插件会在 QQ 推送前拦截命中规则的提醒。多个任务合并输出时若包含免提醒任务，整份结果保留在桌面，可在「定时任务推送状态」查看原因。
+
 **引用报告补跑任务**
 
 在官方 QQ Bot 私聊中，长按升级后收到的单项定时报告，选「回复」，单独输入「补跑一下」或「重新执行一次」。长报告可引用其中任意一段。插件会核对当前机器人、已授权收件人及任务归属，直接调用 DSH 的「立即运行」。这会重新执行原任务的操作，包括可能涉及的文件写入或消息发送。QQ 返回提交状态，实际结果仍走原任务的推送流程。若提示无法确认，请先在 DSH 查看执行记录，避免重复操作。
 
-每个机器人在数据目录的 `qq-report-links.private.json` 中保存最近 256 条报告消息的关联，匹配有效期为 7 天，重启后仍可用。索引只保存组合标识的哈希、任务 ID、时间和接管标记。旧版本报告、普通聊天、混合多任务报告、没有可匹配编号的引用或已失效的授权都不能直接补跑。请在 DSH 中找到原任务，点击「立即运行」。
+每个机器人在数据目录的 `qq-report-links.private.json` 中保存最近 256 条报告及任务确认消息的关联，匹配有效期为 7 天，重启后仍可用。索引只保存组合标识的哈希、任务 ID、时间和接管标记。v0.1.35 以前的报告、普通聊天、混合多任务报告、没有可匹配编号的引用或已失效的授权都不能直接补跑。请在 DSH 中找到原任务，点击「立即运行」。
 
 **引用答复**。例如机器人先列出三个备选方案，又回答了其他问题。长按最初的方案消息，选择「回复」，输入「按第二个来，具体怎么做？」即可。支持 AI伙伴独立模型和 DSH 工作区。可引用普通文字、主动推送、语音原稿和生成图片的画面描述。图片引用不会识别实际像素。
 
@@ -234,13 +251,14 @@ $env:DSH_SDK_ROOT = Join-Path $sdkDir 'node_modules\@deepseek-ai'
 node test/host-smoke.cjs
 ```
 
-也可使用本机 Electron 内置组件，按实际安装路径调整下方命令。
+也可使用本机 Electron 内置组件，按提示输入 DSH 安装目录。
 
 ```powershell
 $env:ELECTRON_RUN_AS_NODE='1'
-$env:DSH_SDK_ROOT='I:\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai'
+$dshDir = Read-Host 'DSH 安装目录'
+$env:DSH_SDK_ROOT = Join-Path $dshDir 'resources\app.asar\dsh\node_modules\@deepseek-ai'
 $env:COMPANION_SMOKE_OUTPUT="$PWD\host-smoke.json"
-& 'I:\DeepSeek Harness\DeepSeek Harness.exe' "$PWD\test\host-smoke.cjs"
+& (Join-Path $dshDir 'DeepSeek Harness.exe') "$PWD\test\host-smoke.cjs"
 Get-Content host-smoke.json
 Remove-Item Env:ELECTRON_RUN_AS_NODE
 ```

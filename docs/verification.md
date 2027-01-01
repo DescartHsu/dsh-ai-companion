@@ -16,7 +16,7 @@
 
 ## 本机证据
 
-- `I:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd` 指向应用内的 `@deepseek-ai/dsh-desktop-host/lib/cli.js`。
+- DSH 安装目录下的 `resources\runtime\cli\bin\dsh.cmd` 指向应用内的 `@deepseek-ai/dsh-desktop-host/lib/cli.js`。
 - `dsh plugin --help` 明确支持 `--profile <name>`，余下参数透传 profile 的 pnpm。
 - `%USERPROFILE%\.dsh\profiles\desktop\package.json` 中的 `dsh.profile.bundles` 包含现有插件。
 - `%USERPROFILE%\.dsh\plugins\dsh-vdesktop\package.json`、`cordis.patch.yml` 展示 `dsh.bundle.patch` 和 `insert` 配置格式。

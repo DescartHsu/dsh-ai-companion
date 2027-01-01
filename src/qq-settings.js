@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { startOfficialQQ } from './qq-official.js';
 import { QQReportLinks } from './qq-report-links.js';
+import { editTask } from './qq-task-edit.js';
 import { startQrConnect } from '@tencent-connect/qqbot-connector';
 import QRCode from 'qrcode';
 
@@ -48,14 +49,14 @@ export async function loadPushHistory(dataDir) {
 }
 
 export function createQQSettings(config, engine,
-  start = (settings, worker, bind, rerun) => startOfficialQQ(settings,worker,undefined,bind,rerun),
+  start = (settings, worker, bind, act) => startOfficialQQ(settings,worker,undefined,bind,act),
   scan = startQrConnect, routes = {}, history = [], accounts) {
   let qq = config.qq ?? {};
   let queue = Promise.resolve();
   let closing = false;
   let bindingWrites = Promise.resolve();
   const reportLinks = new QQReportLinks(config.dataDir, persist);
-  let bot = qq.enabled && qq.mode === 'official' ? start(qq, engine, bindSchedule, rerunReport) : null;
+  let bot = qq.enabled && qq.mode === 'official' ? start(qq, engine, bindSchedule, actOnReport) : null;
   let attempt;
   let scanState = null;
   let scannedUser = null;
@@ -135,6 +136,7 @@ export function createQQSettings(config, engine,
       harness: qq.harness ?? null, harnessAvailable: Boolean(engine.harnessRouting),
       scheduleAvailable: Boolean(engine.scheduleCatalog), schedulePush: qq.schedulePush ?? null,
       canRerunReport: Boolean(bot && engine.scheduleCatalog && engine.runSchedule),
+      canEditReport: Boolean(bot && engine.scheduleCatalog && engine.editSchedule),
       lastPush: history.find(entry => entry.appId === qq.appId) ?? null,
       pushHistory: history.filter(entry => entry.appId === qq.appId), historyError,
       ...gateway, pairedOpenId: gateway?.pairedOpenId || scannedUser, scan: scanState
@@ -165,7 +167,7 @@ export function createQQSettings(config, engine,
     };
     const work = bindingWrites.then(() => accounts ? accounts.claimTasks(taskIds, save) : save());
     bindingWrites = work.catch(() => {});
-    return work;
+    return work.then(()=>receipt => reportLinks.record({appId,openId,taskIds}, receipt));
   }
   function noteScheduleStatus(taskIds, status, appId = qq.appId, kind = 'schedule') {
     if (!appId || qq.mode !== 'official') return;
@@ -309,7 +311,7 @@ export function createQQSettings(config, engine,
         bot = null;
         qq = next;
         config.qq = next;
-        if (next.enabled) bot = start(next, engine, bindSchedule, rerunReport);
+        if (next.enabled) bot = start(next, engine, bindSchedule, actOnReport);
       }
       return status();
     } finally { release?.(); }
@@ -334,10 +336,10 @@ export function createQQSettings(config, engine,
     return Array.isArray(task.involvedSessionIds) && task.involvedSessionIds.length > 0 &&
       task.involvedSessionIds.every(id => typeof id === 'string' && id && !id.startsWith('qq-companion-'));
   }
-  async function rerunReport(appId, message, signal) {
+  async function actOnReport(appId, message, signal, change, onLinked) {
     const activeBot = bot;
     const link = await reportLinks.find(appId, message);
-    if (link === undefined) return '找不到原任务。请引用升级后收到的单项定时任务报告，再发送「补跑一下」。';
+    if (link === undefined) return '找不到原任务。请引用该机器人的单项定时报告或新版任务确认消息后重试。';
     if (!link) return '这条引用对应多个任务，请在 DSH 中选择要补跑的任务。';
     const taskIds = [link.id];
     const target = {appId, openId:message.senderId, taskIds, desktop:link.desktop};
@@ -346,27 +348,39 @@ export function createQQSettings(config, engine,
       // Desktop fallback only applies while this is still an unbound desktop task.
       return !link.desktop || (!boundRecipient(link.id) && !Object.values(routes).some(r => r[link.id]));
     };
-    const denied = '任务绑定或接收权限已变化，未执行补跑。';
+    const denied = '任务绑定或接收权限已变化，未执行操作。';
     if (!authorized()) return denied;
     const reply = status => {
       noteScheduleStatus(taskIds, status, appId);
       return status;
     };
-    const run = engine.runSchedule;
-    if (!engine.scheduleCatalog || !run) return reply('当前 DSH 未提供定时任务运行服务，未执行补跑。');
+    const service = change ? 'editSchedule' : 'runSchedule';
+    const execute = engine[service];
+    if (!engine.scheduleCatalog || !execute) return reply('当前 DSH 未提供定时任务' + (change ? '编辑' : '运行') + '服务，未执行操作。');
     let task;
     try { task = (await engine.scheduleCatalog()).find(item => item.id === link.id); }
-    catch { return reply('读取 DSH 定时任务列表失败，未执行补跑。'); }
-    const missing = '原定时任务已不存在，未执行补跑。';
+    catch { return reply('读取 DSH 定时任务列表失败，未执行操作。'); }
+    const missing = '原定时任务已不存在，未执行操作。';
     if (!task) return reply(missing);
-    if (!authorized() || run !== engine.runSchedule || (link.desktop && !isDesktopTask(task))) return denied;
+    if (!authorized() || execute !== engine[service] || (link.desktop && !isDesktopTask(task))) return denied;
+    const linkConfirmation = () => onLinked?.(receipt => reportLinks.record(target,receipt));
+    if (change) {
+      try {
+        return reply(await editTask(task, change, execute, signal, linkConfirmation));
+      } catch {
+        return reply('无法确认修改结果，请在 DSH 核对原任务。没有自动重试。');
+      }
+    }
     const name = task.title?.trim().slice(0,100) || link.id;
     // A lost acknowledgement does not mean DSH failed to start the task.
     try {
-      const result = await run(link.id, signal);
+      const result = await execute(link.id, signal);
       if (result?.code === 'schedule_not_found') return reply(missing);
       if (result?.code === 'schedule_execution_pending') return reply('「' + name + '」正在执行、排队或尚未到可再次运行的时间，未重复补跑。');
-      if (result?.id === link.id && !result.code) return reply('已向 DSH 提交「' + name + '」补跑，完成后会推送结果。');
+      if (result?.id === link.id && !result.code) {
+        linkConfirmation();
+        return reply('已向 DSH 提交「' + name + '」补跑，完成后会推送结果。');
+      }
     } catch { /* Never resubmit or fall back to the model. */ }
     return reply('无法确认补跑状态，请先查看 DSH 的任务记录，避免重复执行。');
   }

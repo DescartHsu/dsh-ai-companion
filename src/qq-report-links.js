@@ -37,8 +37,14 @@ export class QQReportLinks {
     });
     return this.loaded;
   }
-  // The manager's push queue serializes writes, including all parts of a report.
-  async record(target, receipt) {
+  // Proactive reports and private chat confirmations can arrive concurrently.
+  writes = Promise.resolve();
+  record(target, receipt) {
+    const work = this.writes.then(()=>this.save(target,receipt));
+    this.writes = work.catch(()=>{});
+    return work;
+  }
+  async save(target, receipt) {
     const keys = digests(target.appId,target.openId,receiptKeys(receipt));
     if (!keys.length) return;
     const entries = await this.entries();
@@ -50,6 +56,7 @@ export class QQReportLinks {
     await this.persist(keep,file);
   }
   async find(appId, message) {
+    await this.writes;
     const keys = digests(appId,message.senderId,quoteKeys(message));
     if (!keys.length) return;
     const matches = (await this.entries()).filter(row => Date.now() - row.time < maxAge &&
