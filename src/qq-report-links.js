@@ -18,6 +18,33 @@ function digests(appId, openId, keys) {
     createHash('sha256').update(JSON.stringify([appId,openId,kind,value])).digest('hex'));
 }
 
+export function sessionKey(id) {
+  return typeof id === 'string' && id ? createHash('sha256').update(id).digest('hex') : undefined;
+}
+
+// A 'new' target has a different session on every execution. Never select
+// the latest report or an arbitrary involved session when the key is missing.
+export async function reportSession(task, link, history) {
+  const target = task.target;
+  if (target?.kind === 'session' || target?.kind === 'new_once') {
+    const id = target.sessionId;
+    return !link.sessionKey || link.sessionKey === sessionKey(id) ? id : undefined;
+  }
+  if (target?.kind !== 'new' || !link.sessionKey) return;
+  const matches = row => sessionKey(row?.targetSessionId) === link.sessionKey;
+  if (matches(task.lastDelivery)) return task.lastDelivery.targetSessionId;
+  if (!history) return;
+  let before;
+  for (let i=0; i<3; i++) {
+    const page = await history({id:task.id,limit:100,...(before && {before})});
+    if (page?.id !== task.id || !Array.isArray(page.records)) return;
+    const row = page.records.find(matches);
+    if (row) return row.targetSessionId;
+    if (!page.nextBefore || before === page.nextBefore) return;
+    before = page.nextBefore;
+  }
+}
+
 // One bounded index per bot. Keep no report body, prompt or raw QQ identity.
 export class QQReportLinks {
   constructor(dir, persist) {
@@ -50,7 +77,7 @@ export class QQReportLinks {
     const entries = await this.entries();
     const ids = [...new Set(target.taskIds)];
     const time = Date.now();
-    entries.unshift({time, keys, id:ids.length === 1 ? ids[0] : null, desktop:!!target.desktop});
+    entries.unshift({time, keys, id:ids.length === 1 ? ids[0] : null, desktop:!!target.desktop,sessionKey:target.sessionKey});
     const keep = entries.filter(row => time - row.time < maxAge).slice(0,capacity);
     this.loaded = Promise.resolve(keep);
     await this.persist(keep,file);
@@ -62,7 +89,8 @@ export class QQReportLinks {
     const matches = (await this.entries()).filter(row => Date.now() - row.time < maxAge &&
       keys.some(key => row.keys.includes(key)));
     const [first] = matches;
-    if (matches.some(row => !row.id || row.id !== first.id || row.desktop !== first.desktop)) return null;
+    if (matches.some(row => !row.id || row.id !== first.id || row.desktop !== first.desktop ||
+      row.sessionKey !== first.sessionKey)) return null;
     return first;
   }
 }

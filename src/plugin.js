@@ -1,8 +1,8 @@
 import { startRuntime } from './runtime.js';
 import { desktopConfigPath } from './config.js';
 import { registerSettings } from './settings.js';
-import { createHarnessRouting } from './qq-harness.js';
-import { attachScheduleService, observeScheduleReplies } from './qq-schedule.js';
+import { createHarnessRouting, createTaskSessions } from './qq-harness.js';
+import { attachScheduleService, guardScheduleDispatch, observeScheduleReplies } from './qq-schedule.js';
 
 export const name = 'dsh-ai-companion';
 export const inject = ['tools'];
@@ -13,8 +13,16 @@ export async function apply(ctx, config = {}) {
   {
     try {
       if (ctx.inject) registerSettings(ctx, runtime.engine, runtime.qq);
-      if (ctx.on) observeScheduleReplies(ctx, runtime.qq);
+      if (ctx.on) {
+        guardScheduleDispatch(ctx, runtime.qq);
+        observeScheduleReplies(ctx, runtime.qq);
+      }
       ctx.inject?.(['schedule'], child => attachScheduleService(runtime.engine, child.schedule));
+      ctx.inject?.(['agents','sessions'], child => {
+        const sessions = createTaskSessions(child);
+        runtime.engine.taskSessions = sessions;
+        return () => { if (runtime.engine.taskSessions === sessions) delete runtime.engine.taskSessions; };
+      });
       ctx.inject?.(['agents','workspaceRegistry','llm','sessionPersistence','systemPrompt','tools','agentDefaultModel'], child => {
         const routing = createHarnessRouting(child, runtime.engine.config);
         runtime.engine.harnessRouting = routing;

@@ -208,6 +208,7 @@ window.__ModuleLoader__.load({
       }
       return h('section',{className:'ac-card','aria-label':'QQ 主动推送'},
         h('h3',null,'定时任务推送状态'),
+        qq.canAskTask && h('p',null,'引用一条任务报告即可在对应 DSH 会话中追问。继续追问请引用它的新答复，不引用则回到普通私聊。'),
         qq.mode === 'disabled' && h('p',null,'QQ 机器人未启用。'),
         !qq.scheduleAvailable && h('p',null,'DSH 任务列表暂不可用，仍会记录收到的定时任务事件。'),
         qq.canEditReport && h('p',null,'在 QQ 私聊引用最近 7 天的单项任务报告或确认消息，回复「法定节假日也不要提醒我」「改到 15:30」或「暂停提醒」可修改原任务。'),

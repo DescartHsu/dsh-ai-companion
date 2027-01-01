@@ -127,8 +127,6 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
           text = '无法确认操作结果，请先查看 DSH 的任务记录，避免重复执行。';
         }
         activity.quoteStatus = text;
-      } else if (quote?.missing) {
-        text = missingQuote;
       } else {
         const harness = config.harness;
         activity.status = harness ? '正在等待 DSH 回复' : '正在等待 AI伙伴回复';
@@ -139,21 +137,34 @@ export function startOfficialQQ(config, engine, createBot = options => new QQBot
             input = await engine.voice.recognize(audio.asr_refer_text,
               signal => downloadQQAudio(audio.voice_wav_url || audio.url, signal), controller.signal);
           }
-          const result = await conversations.reply(senderId, input, engine, controller.signal, instruction => {
-            let llm;
-            if (harness) {
-              if (!engine.harnessRouting) throw new QQSessionError('DSH 会话服务尚未就绪。');
-              const bind = bindSchedule
-                ? async ids => { recordConfirmation = await bindSchedule(config.appId, senderId, ids); } : undefined;
-              llm = engine.harnessRouting.conversation(harness, config.appId, senderId, controller.signal, bind);
-            }
-            return engine.chat(identity, input, llm, instruction);
-          }, () => { activity.status = '正在生成图片'; }, quote);
-          image = result.image;
-          imagePrompt = result.prompt;
-          text = result.text;
-          speak = result.speak;
-          if (result.failed) activity.error = text;
+          if (quote && actOnReport) {
+            activity.status = '正在核对原任务会话';
+            text = await actOnReport(config.appId,message,controller.signal,{kind:'question',text:input,quote},
+              save=>{recordConfirmation=save;});
+          }
+          if (text != null) {
+            activity.quoteStatus = recordConfirmation ? '原任务会话已回复' : '任务会话未回复';
+            speak = !!recordConfirmation;
+            if (!recordConfirmation) activity.error = text;
+          } else if (quote?.missing) {
+            text = missingQuote;
+          } else {
+            const result = await conversations.reply(senderId, input, engine, controller.signal, instruction => {
+              let llm;
+              if (harness) {
+                if (!engine.harnessRouting) throw new QQSessionError('DSH 会话服务尚未就绪。');
+                const bind = bindSchedule
+                  ? async ids => { recordConfirmation = await bindSchedule(config.appId, senderId, ids); } : undefined;
+                llm = engine.harnessRouting.conversation(harness, config.appId, senderId, controller.signal, bind);
+              }
+              return engine.chat(identity, input, llm, instruction);
+            }, () => { activity.status = '正在生成图片'; }, quote);
+            image = result.image;
+            imagePrompt = result.prompt;
+            text = result.text;
+            speak = result.speak;
+            if (result.failed) activity.error = text;
+          }
         } catch (error) {
           activity.error = error instanceof VoiceError ? error.message : replyProblem(error, harness);
           recordConfirmation = undefined;

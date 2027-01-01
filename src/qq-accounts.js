@@ -27,6 +27,8 @@ export async function openQQAccounts(config, engine, {start, scan} = {}) {
       get gender() { return engine.genderFor(id); },
       get harnessRouting() { return engine.harnessRouting; },
       get scheduleCatalog() { return engine.scheduleCatalog; },
+      get scheduleHistory() { return engine.scheduleHistory; },
+      get taskSessions() { return engine.taskSessions; },
       get runSchedule() { return engine.runSchedule; },
       get editSchedule() { return engine.editSchedule; },
       snapshot:()=>engine.snapshot(id),

@@ -136,7 +136,7 @@ async function main() {
       status:'active',target:{kind:'session',sessionId:session.id},involvedSessionIds:[session.id],
       deliveryHistory:{records:[],earlierRecordsUnavailable:false,earlierRecordsPruned:false}};
     const scheduler = new ScheduleRuntime({fiber:ctx.fiber,agents:{withoutInitiator:fn=>fn()},sessions:{flush:async()=>true},
-      get:()=>undefined, waterfall:(_name,_id,fn)=>fn(), logger:console},()=>[task],fn=>fn(),async next=>{task=next;},
+      get:()=>undefined, waterfall:(...args)=>ctx.waterfall(...args), logger:console},()=>[task],fn=>fn(),async next=>{task=next;},
       ()=>{}, {retention:{days:7,maxRecords:10}},async()=>agent);
     try {
       scheduler.requestDrive();
@@ -246,6 +246,25 @@ async function main() {
           assert.match(await change('改成每30分钟提醒一次'),/已更新/);
           assert.equal(task.record.everySeconds,1800);
           assert.match(task.record.prompt,/节假日/);
+          const startTurn = currentTurn;
+          const due = Date.now()-2000;
+          const weekday = ['日','一','二','三','四','五','六'][new Date(due+8*3600000).getUTCDay()];
+          await change('周'+weekday+'不提醒');
+          const interval = 1200000;
+          task = {...task,lastDelivery:undefined,record:{...task.record,everySeconds:1200,scheduledAt:new Date(due).toISOString()}};
+          scheduler.requestDrive();
+          const until = Date.now()+3000;
+          while (Date.parse(task.record.scheduledAt) === due && Date.now()<until) await new Promise(r=>setTimeout(r,10));
+          assert.equal(Date.parse(task.record.scheduledAt),due+interval);
+          assert.equal(currentTurn,startTurn,'a muted occurrence must never call agent.followup');
+          assert.equal(pushes.length,5);
+          const filtered = await ctx.waterfall('schedule/resolve-agent',session.id,async()=>agent);
+          const live = {id:'schedule-other',prompt:'keep'};
+          filtered.followup({role:'user',id:crypto.randomUUID(),source:{kind:'schedule'},content:[{type:'text',
+            text:renderRecurringReminderBatchFraming([{record:task.record,occurrenceAt:holiday},{record:live,occurrenceAt:holiday}])}]});
+          assert.equal(currentTurn,startTurn+1);
+          assert.match(reminder.content[0].text,/schedule-other/);
+          assert.doesNotMatch(reminder.content[0].text,/schedule-weather/);
           editCheck = 'native quoted task edit, holiday suppression, weekday delivery, retiming, pause and resume';
         }
         detach();

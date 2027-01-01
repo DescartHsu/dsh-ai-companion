@@ -2,8 +2,9 @@ import { readFile, writeFile, rename, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { startOfficialQQ } from './qq-official.js';
-import { QQReportLinks } from './qq-report-links.js';
-import { editTask } from './qq-task-edit.js';
+import { QQReportLinks, reportSession, sessionKey } from './qq-report-links.js';
+import { editTask, quietReason } from './qq-task-edit.js';
+import { QQSessionError } from './qq-harness.js';
 import { startQrConnect } from '@tencent-connect/qqbot-connector';
 import QRCode from 'qrcode';
 
@@ -137,6 +138,7 @@ export function createQQSettings(config, engine,
       scheduleAvailable: Boolean(engine.scheduleCatalog), schedulePush: qq.schedulePush ?? null,
       canRerunReport: Boolean(bot && engine.scheduleCatalog && engine.runSchedule),
       canEditReport: Boolean(bot && engine.scheduleCatalog && engine.editSchedule),
+      canAskTask: Boolean(bot && engine.scheduleCatalog && engine.taskSessions),
       lastPush: history.find(entry => entry.appId === qq.appId) ?? null,
       pushHistory: history.filter(entry => entry.appId === qq.appId), historyError,
       ...gateway, pairedOpenId: gateway?.pairedOpenId || scannedUser, scan: scanState
@@ -337,12 +339,14 @@ export function createQQSettings(config, engine,
       task.involvedSessionIds.every(id => typeof id === 'string' && id && !id.startsWith('qq-companion-'));
   }
   async function actOnReport(appId, message, signal, change, onLinked) {
+    const question = change?.kind === 'question';
     const activeBot = bot;
     const link = await reportLinks.find(appId, message);
+    if (link === undefined && question) return null; // A normal QQ quote.
     if (link === undefined) return '找不到原任务。请引用该机器人的单项定时报告或新版任务确认消息后重试。';
-    if (!link) return '这条引用对应多个任务，请在 DSH 中选择要补跑的任务。';
+    if (!link) return '这条引用对应多个任务或会话，请引用单项任务消息。';
     const taskIds = [link.id];
-    const target = {appId, openId:message.senderId, taskIds, desktop:link.desktop};
+    const target = {appId, openId:message.senderId, taskIds, desktop:link.desktop,sessionKey:link.sessionKey};
     const authorized = () => {
       if (closing || signal.aborted || !activeBot || bot !== activeBot || !qq.enabled || !targetStillValid(target)) return false;
       // Desktop fallback only applies while this is still an unbound desktop task.
@@ -354,8 +358,9 @@ export function createQQSettings(config, engine,
       noteScheduleStatus(taskIds, status, appId);
       return status;
     };
-    const service = change ? 'editSchedule' : 'runSchedule';
+    const service = question ? 'taskSessions' : change ? 'editSchedule' : 'runSchedule';
     const execute = engine[service];
+    if (question && (!engine.scheduleCatalog || !execute)) return 'DSH 任务会话服务不可用，未转入普通私聊。';
     if (!engine.scheduleCatalog || !execute) return reply('当前 DSH 未提供定时任务' + (change ? '编辑' : '运行') + '服务，未执行操作。');
     let task;
     try { task = (await engine.scheduleCatalog()).find(item => item.id === link.id); }
@@ -364,22 +369,61 @@ export function createQQSettings(config, engine,
     if (!task) return reply(missing);
     if (!authorized() || execute !== engine[service] || (link.desktop && !isDesktopTask(task))) return denied;
     const linkConfirmation = () => onLinked?.(receipt => reportLinks.record(target,receipt));
+    const relay = async notice => {
+      const sessions = engine.taskSessions;
+      const sessionId = await reportSession(task,link,engine.scheduleHistory);
+      if (!sessions || !sessionId) throw new QQSessionError('无法确定原任务会话，请引用新版推送的单项任务报告。');
+      target.sessionKey = sessionKey(sessionId);
+      const authorize = async () => {
+        const current = (await engine.scheduleCatalog()).find(row=>row.id === link.id);
+        if (!current || (link.desktop && !isDesktopTask(current)) ||
+            await reportSession(current,target,engine.scheduleHistory) !== sessionId ||
+            (sessionId.startsWith('qq-companion-') &&
+              !await engine.harnessRouting?.ownsSession?.(qq.harness,appId,message.senderId,sessionId)) ||
+            sessions !== engine.taskSessions || !authorized()) throw new QQSessionError(denied);
+      };
+      await authorize();
+      return sessions({sessionId,taskId:link.id,text:question ? change.text : message.content,
+        quote:question ? change.quote : undefined,notice,signal,authorize});
+    };
+    if (question) {
+      try {
+        const text = await relay();
+        if (!authorized()) return denied;
+        if (!text?.trim()) throw new QQSessionError('原任务会话没有返回文字。');
+        linkConfirmation();
+        return text;
+      } catch (error) {
+        return error instanceof QQSessionError ? error.message : '原任务会话未能回复，请在 DSH 检查该会话。未转入普通私聊。';
+      }
+    }
+    const confirm = async status => {
+      linkConfirmation();
+      if (task.target) {
+        try { await relay(status); }
+        catch { return reply(status + ' 未确认同步到原任务会话。'); }
+      }
+      return reply(status);
+    };
     if (change) {
       try {
-        return reply(await editTask(task, change, execute, signal, linkConfirmation));
+        let applied = false;
+        const status = await editTask(task, change, execute, signal, () => { applied = true; });
+        return applied ? confirm(status) : reply(status);
       } catch {
         return reply('无法确认修改结果，请在 DSH 核对原任务。没有自动重试。');
       }
     }
     const name = task.title?.trim().slice(0,100) || link.id;
+    const quiet = quietReason(task.prompt,new Date().toISOString());
+    if (quiet) return reply('「' + name + '」当前处于' + quiet + '免提醒时段，未执行补跑。');
     // A lost acknowledgement does not mean DSH failed to start the task.
     try {
       const result = await execute(link.id, signal);
       if (result?.code === 'schedule_not_found') return reply(missing);
       if (result?.code === 'schedule_execution_pending') return reply('「' + name + '」正在执行、排队或尚未到可再次运行的时间，未重复补跑。');
       if (result?.id === link.id && !result.code) {
-        linkConfirmation();
-        return reply('已向 DSH 提交「' + name + '」补跑，完成后会推送结果。');
+        return confirm('已向 DSH 提交「' + name + '」补跑，完成后会推送结果。');
       }
     } catch { /* Never resubmit or fall back to the model. */ }
     return reply('无法确认补跑状态，请先查看 DSH 的任务记录，避免重复执行。');
@@ -415,7 +459,7 @@ export function createQQSettings(config, engine,
     }
     return null;
   }
-  function captureScheduleReply(taskIds, {desktopSession}) {
+  function captureScheduleReply(taskIds, {desktopSession,sessionId}) {
     // Bind at the reminder, not at the final wake. An unbound desktop job
     // must still pass recoverTarget's catalog checks at delivery time.
     const bound = scheduleTarget(taskIds);
@@ -427,10 +471,10 @@ export function createQQSettings(config, engine,
         noteScheduleStatus(taskIds, '原定时任务没有可用的授权收件人，汇总已留在桌面。', pin.appId);
         return;
       }
-      enqueueReply(taskIds,text,desktopSession,false,pin);
+      enqueueReply(taskIds,text,desktopSession,false,pin,sessionId);
     };
   }
-  function enqueueReply(taskIds, text, desktopSession, desktopPrompt, pin) {
+  function enqueueReply(taskIds, text, desktopSession, desktopPrompt, pin, sessionId) {
     const ordinary = taskIds.length === 0;
     const defaultRecipient = desktopSession && qq.allowedUsers?.includes(qq.desktopRecipient) ? qq.desktopRecipient : '';
     if (closing || (ordinary && (!bot || !defaultRecipient))) return;
@@ -477,7 +521,7 @@ export function createQQSettings(config, engine,
           const receipt = await activeBot.sendProactive(target.openId, content);
           sent++;
           if (!ordinary) {
-            try { await reportLinks.record(target, receipt); }
+            try { await reportLinks.record({...target,sessionKey:sessionKey(sessionId)}, receipt); }
             catch { linkError = true; }
           }
         }
@@ -511,8 +555,8 @@ export function createQQSettings(config, engine,
     deliverDesktopReply(text) {
       enqueueReply([],text,true,true);
     },
-    deliverScheduleReply(taskIds, text, {desktopSession=false, desktopPrompt=false} = {}) {
-      if (taskIds.length) enqueueReply(taskIds,text,desktopSession,desktopPrompt);
+    deliverScheduleReply(taskIds, text, {desktopSession=false, desktopPrompt=false, sessionId} = {}) {
+      if (taskIds.length) enqueueReply(taskIds,text,desktopSession,desktopPrompt,undefined,sessionId);
     },
     update(input) {
       const task = queue.then(() => apply(input));

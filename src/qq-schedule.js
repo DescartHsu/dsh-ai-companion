@@ -4,12 +4,14 @@ export function attachScheduleService(engine, schedule) {
   if (typeof schedule.catalog !== 'function') return;
   const catalog = () => schedule.catalog();
   engine.scheduleCatalog = catalog;
+  engine.scheduleHistory = typeof schedule.history === 'function' ? request => schedule.history(request) : undefined;
   engine.runSchedule = typeof schedule.run === 'function' ? (id, signal) => schedule.run({id}, signal) : undefined;
   engine.editSchedule = typeof schedule.edit === 'function'
     ? (request, signal) => schedule.edit(request, undefined, signal) : undefined;
   return () => {
     if (engine.scheduleCatalog !== catalog) return;
     delete engine.scheduleCatalog;
+    delete engine.scheduleHistory;
     delete engine.runSchedule;
     delete engine.editSchedule;
   };
@@ -94,9 +96,9 @@ export function historicalQQSchedules(events) {
   return ids;
 }
 
-function scheduleInput(content) {
+export function scheduleInput(content) {
   const text = content?.length === 1 && content[0].type === 'text' && content[0].text;
-  if (!text) return null;
+  if (typeof text !== 'string' || !text) return null;
   const lines = text.split(/\r?\n/);
   try {
     const notice = lines[0] === '[SCHEDULE CHANGE]';
@@ -113,12 +115,43 @@ function scheduleInput(content) {
       const line = lines.find(value => value.startsWith('reminders_json: '));
       const batch = JSON.parse(line?.slice('reminders_json: '.length));
       if (Array.isArray(batch) && batch.length && batch.every(item => typeof item?.schedule_id === 'string' && item.schedule_id)) {
-        const quiet = batch.map(item=>quietReason(item.reminder_prompt,item.occurrence_at)).find(Boolean);
-        return {ids:batch.map(item => item.schedule_id), notice:false,quiet};
+        const skipped = [], keep = [];
+        let quiet;
+        for (const item of batch) {
+          const reason = quietReason(item.reminder_prompt,item.occurrence_at);
+          if (reason) { skipped.push(item.schedule_id); quiet ??= reason; }
+          else keep.push(item);
+        }
+        return {ids:batch.map(item => item.schedule_id), notice:false,quiet,skipped,keep,lines};
       }
     }
   } catch { /* Unknown reminder format: keep the output on desktop. */ }
   return null;
+}
+
+// The scheduler owns the clock and advances the recurrence after followup.
+// Intercept only its view of the Agent, before any inbox insertion or wake.
+// Never cancel a shared Agent, mutate the stored schedule, or arm a second timer.
+export function guardScheduleDispatch(ctx, qq) {
+  ctx.on('schedule/resolve-agent', async (_sessionId,next) => {
+    const agent = await next();
+    if (typeof agent?.followup !== 'function') return agent;
+    function followup(message) {
+      const input = message?.source?.kind === 'schedule' && scheduleInput(message.content);
+      if (!input?.quiet) return agent.followup(message);
+      const {skipped,keep,lines} = input;
+      qq.noteScheduleStatus?.(skipped ?? input.ids, input.quiet + ' · 已跳过本次任务，未启动模型。');
+      if (!keep?.length) return;
+      const text = lines.map(line=>line.startsWith('reminders_json: ')
+        ? 'reminders_json: ' + JSON.stringify(keep) : line).join('\n');
+      return agent.followup({...message,content:[{...message.content[0],text}]});
+    }
+    return new Proxy(agent, {get(target,key) {
+      if (key === 'followup') return followup;
+      const value = Reflect.get(target,key,target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    }});
+  }, {prepend:true});
 }
 
 export function observeScheduleReplies(ctx, qq) {
@@ -251,7 +284,7 @@ export function observeScheduleReplies(ctx, qq) {
       else {
         turn.taskIds.push(...input.ids);
         turn.quiet ||= input.quiet;
-        turn.deliver = qq.captureScheduleReply?.([...turn.taskIds], {desktopSession:turn.desktopSession});
+        turn.deliver = qq.captureScheduleReply?.([...turn.taskIds], {desktopSession:turn.desktopSession, sessionId:session.id});
         qq.noteScheduleStatus?.(input.ids, 'DSH 已触发任务，正在等待本轮结果。');
       }
     } else if (type === 'assistant/message' && data.turn === turn.turn && (turn.taskIds.length || turn.desktopPrompt || turn.reports.size)) {
@@ -293,7 +326,7 @@ export function observeScheduleReplies(ctx, qq) {
       }
       if (['completed', 'max-tokens'].includes(data.reason?.kind) && turn.text) {
         const text = data.reason.kind === 'max-tokens' ? turn.text + '\n（已达到本轮输出上限）' : turn.text;
-        qq.deliverScheduleReply(turn.taskIds, text, {desktopSession, desktopPrompt:turn.desktopPrompt});
+        qq.deliverScheduleReply(turn.taskIds, text, {desktopSession, desktopPrompt:turn.desktopPrompt, sessionId:session.id});
       } else qq.noteIncompleteSchedule(turn.taskIds);
     }
   }

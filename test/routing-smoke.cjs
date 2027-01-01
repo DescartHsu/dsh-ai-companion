@@ -5,7 +5,9 @@ const {join} = require('node:path');
 const {tmpdir} = require('node:os');
 const sdk = name => require(join(process.env.DSH_SDK_ROOT, name));
 async function main() {
-  const {createHarnessRouting} = await import('../src/qq-harness.js');
+  const {createHarnessRouting,createTaskSessions} = await import('../src/qq-harness.js');
+  const {guardScheduleDispatch} = await import('../src/qq-schedule.js');
+  const {editTask,parseTaskEdit} = await import('../src/qq-task-edit.js');
   const dir = await mkdtemp(join(tmpdir(), 'companion-agent-'));
   const ctx = new (sdk('cordis').Context)();
   const kit = sdk('dsh-agent-loop-testkit');
@@ -113,6 +115,44 @@ async function main() {
       assert.ok(JSON.stringify(requests.at(-1).tools).includes('companion_chat'));
       assert.equal(await send('alice','m2','overlap-after'), 'reply overlap-after');
     } finally { pause?.release.resolve(); await desktop.dispose(); }
+    // Real AgentLoop and persistence, an isolated model adapter, no QQ calls.
+    const room = await ctx.agents.create({sessionId:'session-'+crypto.randomUUID(),meta:{cwd:dir},
+      agentOptions:{provider:'mock',model:'m1'}});
+    try {
+      const id = room.agent.session.id;
+      const sessions = createTaskSessions(ctx);
+      const baseline = requests.length;
+      const taskId = 'schedule-library';
+      const meta = {sessionId:id,taskId,signal,authorize:async()=>{}};
+      await sessions({...meta,text:'星期三不要提醒',notice:'修改已生效'});
+      assert.equal(requests.length,baseline);
+      assert.equal(room.agent.status,'idle');
+      const skipped = [];
+      guardScheduleDispatch(ctx,{noteScheduleStatus:ids=>skipped.push(ids)});
+      const agent = await ctx.waterfall('schedule/resolve-agent',id,async()=>room.agent);
+      const task = {id:taskId,status:'active',prompt:'示例'};
+      await editTask(task,parseTaskEdit('星期三不要提醒'),async ({patch})=>Object.assign(task,patch),signal,()=>{});
+      const trigger = scheduledAt=>agent.followup({id:crypto.randomUUID(),role:'user',source:{kind:'schedule'},
+        content:[{type:'text',text:sdk('dsh-schedule').renderReminderFraming({...task,scheduledAt})}]});
+      const seq = room.agent.session.seq;
+      trigger('2027-01-06T00:00:00.000Z');
+      await room.agent.whenIdle();
+      assert.deepEqual(skipped,[[taskId]]);
+      assert.equal(room.agent.session.seq,seq);
+      assert.equal(requests.length,baseline);
+      assert.equal(await sessions({...meta,text:'请解释第一项',quote:{fromBot:true,text:'示例原报告'}}),'m1 reply');
+      const sent = JSON.stringify(requests.at(-1).messages);
+      for(const text of ['请解释第一项','示例原报告','修改已生效']) assert.ok(sent.includes(text));
+      assert.ok(!sent.includes('first-turn'));
+      assert.equal(requests.length,baseline+1);
+      trigger('2027-01-07T00:00:00.000Z');
+      await room.agent.whenIdle();
+      assert.equal(requests.length,baseline+2);
+      assert.ok(JSON.stringify(requests.at(-1).messages).includes('请解释第一项'));
+      await send('alice','m1','ordinary-private');
+      assert.ok(!JSON.stringify(requests.at(-1).messages).includes('请解释第一项'));
+      console.log('Quiet dispatch: zero turns and model requests; task followup and ordinary chat isolated');
+    } finally { await room.dispose(); }
     console.log('DSH AgentLoop: routing, JSONL writer conflict, live desktop reuse, turn attribution, cancellation and tool isolation passed');
   } finally { await ctx.fiber.dispose(); await rm(dir,{recursive:true,force:true}); }
 }
